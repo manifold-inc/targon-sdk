@@ -1,6 +1,6 @@
 [package]
 name = "targon-cli"
-version = "4.1.0"
+version = "4.2.0"
 edition = "2021"
 description = "Targon CLI to interact with Targon workloads"
 license = "Apache-2.0"
@@ -17,7 +17,8 @@ name = "targon"
 path = "src/main.rs"
 
 [dependencies]
-anyhow = "1"
+blake2 = "0.10"
+bs58 = "0.5"
 clap = { version = "4", features = ["derive"] }
 clap_complete = "4"
 reqwest = { version = "0.12", features = ["json", "stream", "rustls-tls"], default-features = false }
@@ -27,11 +28,13 @@ tokio = { version = "1", features = ["full"] }
 thiserror = "2"
 chrono = { version = "0.4", features = ["serde"] }
 futures-util = "0.3"
-tokio-stream = "0.1"
 bytes = "1"
 dialoguer = "0.11"
 comfy-table = "7"
 indicatif = "0.17"
 colored = "3"
 dirs = "6"
+hex = "0.4"
+sha2 = "0.10"
+subxt-signer = { version = "0.41", default-features = false, features = ["sr25519", "std"] }
 toml = "0.8"
