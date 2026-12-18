@@ -5,6 +5,7 @@ pub mod bm;
 pub mod inventory;
 pub mod member;
 pub mod org;
+pub mod profile;
 pub mod project;
 pub mod region;
 pub mod service_token;

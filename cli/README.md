@@ -69,6 +69,34 @@ Credentials live in `~/.targon/credentials-<profile>` as JSON at mode 0600. A
 file holding only a bare API token, as older versions wrote it, is still read
 as a bearer token.
 
+## Profiles
+
+A profile is one login together with its organization, default projects and API
+base URL. Every command acts on the current profile, and `targon auth login`
+logs in to it. Keep a second identity in its own profile instead of logging in
+over the first:
+
+```bash
+targon profile create hotkey      # creates it and switches to it
+targon auth login --wallet gamma --receiver <SERVICE_HOTKEY_SS58>
+
+targon profile list
+targon profile use default
+targon profile rename hotkey gamma
+targon profile delete gamma       # not the current one
+```
+
+`targon --base-url <URL> profile create <name>` saves the base URL with the new
+profile. Names use letters, digits, `-` and `_`.
+
+`TARGON_PROFILE=<name>` selects a profile for one command or one shell without
+changing the current one.
+
+Logging in to a profile that holds a different identity asks first on a
+terminal; `--yes` skips the question. If the profile had selected the old
+hotkey's own organization, that selection is dropped, and so it is on
+`targon auth logout`. An organization chosen with `targon org use` is kept.
+
 ## Bare metal
 
 Bare metal servers are region-scoped and always require at least one SSH key —

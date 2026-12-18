@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::ErrorKind;
 #[cfg(unix)]
@@ -22,6 +22,17 @@ pub struct Profile {
     pub projects: BTreeMap<String, String>,
 }
 
+impl Profile {
+    fn empty(base_url: Option<&str>) -> Self {
+        Self {
+            base_url: base_url.unwrap_or(DEFAULT_BASE_URL).to_string(),
+            org: None,
+            service_hotkey: None,
+            projects: BTreeMap::new(),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Config {
     pub current: String,
@@ -31,15 +42,7 @@ pub struct Config {
 impl Default for Config {
     fn default() -> Self {
         let mut profiles = BTreeMap::new();
-        profiles.insert(
-            default::DEFAULT_PROFILE.to_string(),
-            Profile {
-                base_url: DEFAULT_BASE_URL.to_string(),
-                org: None,
-                service_hotkey: None,
-                projects: BTreeMap::new(),
-            },
-        );
+        profiles.insert(default::DEFAULT_PROFILE.to_string(), Profile::empty(None));
         Self {
             current: default::DEFAULT_PROFILE.to_string(),
             profiles,
@@ -67,10 +70,148 @@ impl Config {
     }
 
     pub fn profile(&self, name: &str) -> Result<&Profile> {
-        self.profiles
-            .get(name)
-            .ok_or_else(|| CliError::Config(format!("unknown profile '{name}'")))
+        self.profiles.get(name).ok_or_else(|| unknown_profile(name))
     }
+}
+
+fn unknown_profile(name: &str) -> CliError {
+    CliError::Config(format!(
+        "unknown profile '{name}'\nlist profiles with: targon profile list"
+    ))
+}
+
+/// `TARGON_PROFILE`, which selects a profile for one shell or one command
+/// without changing the saved choice.
+pub fn profile_override() -> Option<String> {
+    env_non_empty(default::PROFILE_ENV)
+}
+
+/// The profile commands act on: `TARGON_PROFILE` if set, otherwise the one
+/// selected with `targon profile use`.
+pub fn active_profile(config: &Config) -> Result<String> {
+    match profile_override() {
+        Some(name) if profile_names(config).contains(&name) => Ok(name),
+        Some(name) => Err(CliError::Config(format!(
+            "unknown profile '{name}' in {}\nlist profiles with: targon profile list",
+            default::PROFILE_ENV
+        ))),
+        None => Ok(config.current.clone()),
+    }
+}
+
+/// Every profile in config.toml, plus any credentials file left without an
+/// entry there. A name is only ever turned into a path after it is found
+/// here or has passed `validate_profile_name`.
+pub fn profile_names(config: &Config) -> BTreeSet<String> {
+    let mut names: BTreeSet<String> = config.profiles.keys().cloned().collect();
+    if let Ok(entries) = fs::read_dir(default::config_dir()) {
+        names.extend(entries.filter_map(|entry| {
+            let file = entry.ok()?.file_name();
+            let name = file.to_str()?.strip_prefix(default::CREDENTIALS_PREFIX)?;
+            Some(name.to_string()).filter(|name| !name.is_empty())
+        }));
+    }
+    names
+}
+
+/// A profile name is part of a file name (`credentials-<name>`), so a new one
+/// is limited to letters, digits, `-` and `_`.
+fn validate_profile_name(name: &str) -> Result<()> {
+    let valid = !name.is_empty()
+        && name.len() <= 64
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
+    if valid {
+        return Ok(());
+    }
+    Err(CliError::Config(format!(
+        "invalid profile name '{name}'\nuse letters, digits, '-' and '_', at most 64 characters"
+    )))
+}
+
+fn profile_exists_error(name: &str) -> CliError {
+    CliError::Config(format!(
+        "profile '{name}' already exists\nswitch to it with: targon profile use {name}"
+    ))
+}
+
+/// Add an empty profile and make it the current one.
+pub fn create_profile(name: &str, base_url: Option<&str>) -> Result<()> {
+    validate_profile_name(name)?;
+    let mut config = Config::load()?;
+    if profile_names(&config).contains(name) {
+        return Err(profile_exists_error(name));
+    }
+    config
+        .profiles
+        .insert(name.to_string(), Profile::empty(base_url));
+    config.current = name.to_string();
+    config.save()
+}
+
+/// Make an existing profile the current one.
+pub fn use_profile(name: &str) -> Result<()> {
+    let mut config = Config::load()?;
+    if !profile_names(&config).contains(name) {
+        return Err(unknown_profile(name));
+    }
+    config
+        .profiles
+        .entry(name.to_string())
+        .or_insert_with(|| Profile::empty(None));
+    config.current = name.to_string();
+    config.save()
+}
+
+/// Rename a profile: its config entry, its credentials file, and the current
+/// selection if it pointed there.
+pub fn rename_profile(old: &str, new: &str) -> Result<()> {
+    validate_profile_name(new)?;
+    let mut config = Config::load()?;
+    let names = profile_names(&config);
+    if !names.contains(old) {
+        return Err(unknown_profile(old));
+    }
+    if names.contains(new) {
+        return Err(profile_exists_error(new));
+    }
+    let credentials = default::credentials_file(old);
+    if credentials.exists() {
+        fs::rename(credentials, default::credentials_file(new))?;
+    }
+    let profile = config
+        .profiles
+        .remove(old)
+        .unwrap_or_else(|| Profile::empty(None));
+    config.profiles.insert(new.to_string(), profile);
+    if config.current == old {
+        config.current = new.to_string();
+    }
+    config.save()
+}
+
+/// A profile can be deleted when it exists and is not the one in use.
+pub fn check_deletable(name: &str) -> Result<()> {
+    let config = Config::load()?;
+    if !profile_names(&config).contains(name) {
+        return Err(unknown_profile(name));
+    }
+    if config.current == name || profile_override().as_deref() == Some(name) {
+        return Err(CliError::Config(format!(
+            "profile '{name}' is the current profile\nswitch to another first with: targon profile use <name>"
+        )));
+    }
+    Ok(())
+}
+
+/// Remove a profile's config entry and its stored credentials.
+pub fn delete_profile(name: &str) -> Result<()> {
+    check_deletable(name)?;
+    clear_credential(name)?;
+    let mut config = Config::load()?;
+    config.profiles.remove(name);
+    config.save()
 }
 
 /// Where the credential being used came from, for `auth status`.
@@ -89,15 +230,9 @@ pub struct Resolved {
     pub credential_source: Option<CredentialSource>,
 }
 
-pub fn resolve(
-    profile_override: Option<&str>,
-    base_url_override: Option<&str>,
-    org_override: Option<&str>,
-) -> Result<Resolved> {
+pub fn resolve(base_url_override: Option<&str>, org_override: Option<&str>) -> Result<Resolved> {
     let config = Config::load()?;
-    let profile_name = profile_override
-        .map(str::to_string)
-        .unwrap_or_else(|| config.current.clone());
+    let profile_name = active_profile(&config)?;
 
     let (credential, credential_source) = resolve_credential(&profile_name)?;
 
@@ -157,15 +292,9 @@ pub fn ensure_profile(name: &str, base_url: Option<&str>) -> Result<()> {
             }
         }
         None => {
-            config.profiles.insert(
-                name.to_string(),
-                Profile {
-                    base_url: base_url.unwrap_or(DEFAULT_BASE_URL).to_string(),
-                    org: None,
-                    service_hotkey: None,
-                    projects: BTreeMap::new(),
-                },
-            );
+            config
+                .profiles
+                .insert(name.to_string(), Profile::empty(base_url));
             config.save()?;
         }
     }

@@ -81,13 +81,10 @@ async fn run(cli: Cli) -> Result<()> {
 
     match &cli.command {
         Commands::Auth(cmd) => {
-            return commands::auth::handle(
-                cmd,
-                cli.profile.as_deref(),
-                cli.base_url.as_deref(),
-                cli.org.as_deref(),
-            )
-            .await;
+            return commands::auth::handle(cmd, cli.base_url.as_deref(), cli.org.as_deref()).await;
+        }
+        Commands::Profile(cmd) => {
+            return commands::profile::handle(cmd, cli.base_url.as_deref(), cli.json);
         }
         Commands::Completion { shell } => {
             generate(
@@ -105,11 +102,7 @@ async fn run(cli: Cli) -> Result<()> {
         cli.command,
         Commands::Version | Commands::Inventory(_) | Commands::Region
     );
-    let resolved = config::resolve(
-        cli.profile.as_deref(),
-        cli.base_url.as_deref(),
-        cli.org.as_deref(),
-    )?;
+    let resolved = config::resolve(cli.base_url.as_deref(), cli.org.as_deref())?;
     let auth = match resolved.credential {
         Some(credential) => Some(Auth::from_stored(credential)?),
         None => None,
@@ -132,7 +125,9 @@ async fn run(cli: Cli) -> Result<()> {
     );
 
     match &cli.command {
-        Commands::Auth(_) | Commands::Completion { .. } => unreachable!("handled above"),
+        Commands::Auth(_) | Commands::Profile(_) | Commands::Completion { .. } => {
+            unreachable!("handled above")
+        }
         Commands::Workload(cmd) => commands::workload::handle(&ctx, cmd).await,
         Commands::Org(cmd) => commands::org::handle(&ctx, cmd).await,
         Commands::Member(cmd) => commands::member::handle(&ctx, cmd).await,

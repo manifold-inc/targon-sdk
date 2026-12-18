@@ -7,6 +7,7 @@ use crate::commands::bm::BmCommands;
 use crate::commands::inventory::InventoryArgs;
 use crate::commands::member::MemberCommands;
 use crate::commands::org::OrgCommands;
+use crate::commands::profile::ProfileCommands;
 use crate::commands::project::ProjectCommands;
 use crate::commands::service_token::ServiceTokenCommands;
 use crate::commands::ssh_key::SshKeyCommands;
@@ -38,9 +39,6 @@ attached or detached after the VM boots.";
     propagate_version = true
 )]
 pub struct Cli {
-    /// Configuration profile to use
-    #[arg(long, global = true)]
-    pub profile: Option<String>,
     /// Override the API base URL
     #[arg(long = "base-url", global = true)]
     pub base_url: Option<String>,
@@ -59,6 +57,9 @@ pub enum Commands {
     /// Manage authentication
     #[command(subcommand)]
     Auth(AuthCommands),
+    /// Manage profiles, each with its own login, organization and base URL
+    #[command(subcommand)]
+    Profile(ProfileCommands),
     /// Manage organizations and active organization context
     #[command(subcommand)]
     Org(OrgCommands),

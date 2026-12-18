@@ -45,10 +45,13 @@ pub enum AuthCommands {
         /// Service hotkey (the btauth/1 receiver) the hotkey spends at
         #[arg(long, value_name = "SS58")]
         receiver: Option<String>,
+        /// Replace the profile's stored credentials without asking
+        #[arg(long, short = 'y')]
+        yes: bool,
     },
-    /// Remove the stored credentials for the active profile
+    /// Remove the stored credentials for the current profile
     Logout,
-    /// Show authentication status for the active profile
+    /// Show authentication status for the current profile
     Status,
     /// Print the resolved API token (for scripting)
     Token,
@@ -56,14 +59,11 @@ pub enum AuthCommands {
 
 pub async fn handle(
     cmd: &AuthCommands,
-    profile_override: Option<&str>,
     base_url_override: Option<&str>,
     org_override: Option<&str>,
 ) -> Result<()> {
     let config = Config::load()?;
-    let profile = profile_override
-        .map(str::to_string)
-        .unwrap_or_else(|| config.current.clone());
+    let profile = config::active_profile(&config)?;
 
     match cmd {
         AuthCommands::Login {
@@ -73,6 +73,7 @@ pub async fn handle(
             hotkey_name,
             api_key,
             receiver,
+            yes,
         } => {
             login(
                 LoginArgs {
@@ -82,6 +83,7 @@ pub async fn handle(
                     hotkey_name,
                     api_key: api_key.as_deref(),
                     receiver: receiver.as_deref(),
+                    yes: *yes,
                 },
                 &profile,
                 base_url_override,
@@ -101,6 +103,7 @@ struct LoginArgs<'a> {
     hotkey_name: &'a str,
     api_key: Option<&'a str>,
     receiver: Option<&'a str>,
+    yes: bool,
 }
 
 enum Method {
@@ -116,6 +119,8 @@ async fn login(args: LoginArgs<'_>, profile: &str, base_url_override: Option<&st
         (_, _, Some(_)) => Method::Wallet,
         _ => choose_method()?,
     };
+    // An unreadable credentials file is one of the things a login repairs.
+    let old = config::load_credential(profile).ok().flatten();
 
     match method {
         Method::ApiKey => {
@@ -129,11 +134,17 @@ async fn login(args: LoginArgs<'_>, profile: &str, base_url_override: Option<&st
             if token.is_empty() {
                 return Err(CliError::Config("api token cannot be empty".to_string()));
             }
+            let same = |old: &StoredCredential| matches!(old, StoredCredential::Bearer { token: stored } if *stored == token);
+            confirm_replace(profile, old.as_ref(), same, args.yes)?;
             config::store_credential(
                 profile,
                 &StoredCredential::Bearer { token },
                 base_url_override,
             )?;
+            // A token has no receiver, and it is not the hotkey whose own org
+            // the profile may have selected.
+            config::set_service_hotkey(Some(profile), None)?;
+            drop_personal_org(profile, old.as_ref())?;
             style::success(format!("stored API token for profile '{profile}'"));
             Ok(())
         }
@@ -155,8 +166,9 @@ async fn login(args: LoginArgs<'_>, profile: &str, base_url_override: Option<&st
             store_hotkey(
                 profile,
                 HotkeySecret::Uri { value },
-                args.receiver,
+                &args,
                 base_url_override,
+                old.as_ref(),
             )
         }
         Method::Wallet => {
@@ -171,19 +183,64 @@ async fn login(args: LoginArgs<'_>, profile: &str, base_url_override: Option<&st
                 wallet,
                 hotkey,
             };
-            store_hotkey(profile, secret, args.receiver, base_url_override)
+            store_hotkey(profile, secret, &args, base_url_override, old.as_ref())
         }
     }
+}
+
+/// Logging in replaces whatever the profile held. When that is a different
+/// identity, say so first: a second identity belongs in its own profile.
+/// Nothing is asked with `--yes` or without a terminal.
+fn confirm_replace(
+    profile: &str,
+    old: Option<&StoredCredential>,
+    same: impl Fn(&StoredCredential) -> bool,
+    yes: bool,
+) -> Result<()> {
+    let Some(old) = old.filter(|old| !same(old)) else {
+        return Ok(());
+    };
+    if yes || !prompt::is_tty() {
+        return Ok(());
+    }
+    let held = match old {
+        StoredCredential::Bearer { token } => format!("API token {}", mask(token)),
+        StoredCredential::Hotkey { hotkey, .. } => format!("hotkey {hotkey}"),
+    };
+    style::warn(format!("profile '{profile}' is logged in with {held}"));
+    style::hint("to keep both, use another profile: targon profile create <name>");
+    if prompt::confirm(&format!("Replace the login of profile '{profile}'?"), false)? {
+        Ok(())
+    } else {
+        Err(CliError::Cancelled)
+    }
+}
+
+/// A profile that had selected its hotkey's own org does not keep that
+/// selection once the hotkey is gone; an org chosen with `org use` stays.
+fn drop_personal_org(profile: &str, old: Option<&StoredCredential>) -> Result<()> {
+    let Some(StoredCredential::Hotkey { hotkey, .. }) = old else {
+        return Ok(());
+    };
+    let config = Config::load()?;
+    let org = config.profile(profile).ok().and_then(|p| p.org.as_deref());
+    if org == Some(hotkey.as_str()) {
+        config::set_org(Some(profile), None)?;
+    }
+    Ok(())
 }
 
 fn store_hotkey(
     profile: &str,
     secret: HotkeySecret,
-    receiver_flag: Option<&str>,
+    args: &LoginArgs<'_>,
     base_url_override: Option<&str>,
+    old: Option<&StoredCredential>,
 ) -> Result<()> {
     let hotkey = auth::ss58_of(&secret)?;
-    let receiver = resolve_receiver(receiver_flag, profile)?;
+    let same = |old: &StoredCredential| matches!(old, StoredCredential::Hotkey { hotkey: stored, .. } if *stored == hotkey);
+    confirm_replace(profile, old, same, args.yes)?;
+    let receiver = resolve_receiver(args.receiver, profile)?;
 
     config::store_credential(
         profile,
@@ -195,6 +252,7 @@ fn store_hotkey(
         base_url_override,
     )?;
     config::set_service_hotkey(Some(profile), Some(receiver.clone()))?;
+    drop_personal_org(profile, old)?;
 
     let personal_org = hotkey.clone();
     let org = match Config::load()?.profile(profile)?.org.clone() {
@@ -338,8 +396,10 @@ fn resolve_receiver(flag: Option<&str>, profile: &str) -> Result<String> {
 }
 
 fn logout(profile: &str) -> Result<()> {
+    let old = config::load_credential(profile).ok().flatten();
     config::clear_credential(profile)?;
     config::set_service_hotkey(Some(profile), None)?;
+    drop_personal_org(profile, old.as_ref())?;
     style::success(format!("cleared credentials for profile '{profile}'"));
     Ok(())
 }
