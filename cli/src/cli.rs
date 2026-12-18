@@ -91,6 +91,9 @@ pub enum Commands {
     /// List active inventory regions
     #[command(alias = "regions")]
     Region,
+    /// Show spendable balance in USD
+    #[command(alias = "bal")]
+    Balance,
     /// Show wallet, credits, and active profile
     Whoami,
     /// Show CLI and API versions

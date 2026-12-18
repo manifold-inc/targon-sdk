@@ -1,5 +1,6 @@
 pub mod api_token;
 pub mod auth;
+pub mod balance;
 pub mod bm;
 pub mod inventory;
 pub mod member;
@@ -205,10 +206,7 @@ pub async fn select_ssh_keys_required(ctx: &Context) -> Result<Vec<String>> {
     Ok(chosen)
 }
 
-pub(crate) fn resource_value(
-    resource_name: &str,
-    pricing: Option<&Inventory>,
-) -> String {
+pub(crate) fn resource_value(resource_name: &str, pricing: Option<&Inventory>) -> String {
     match pricing {
         Some(p) => format!(
             "{} {} {}",
@@ -282,11 +280,12 @@ fn family(workload_type: &str) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::auth::Auth;
 
     #[test]
     fn missing_org_has_an_actionable_error() {
         let client = Client::builder()
-            .api_key("test")
+            .auth(Some(Auth::Bearer("test".to_string())))
             .build()
             .expect("test client");
         let ctx = Context::new(

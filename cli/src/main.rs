@@ -4,6 +4,7 @@ use clap::error::ErrorKind;
 use clap::{CommandFactory, Parser};
 use clap_complete::generate;
 
+use targon_cli::auth::Auth;
 use targon_cli::cli::{Cli, Commands};
 use targon_cli::client::Client;
 use targon_cli::commands::{self, Context};
@@ -100,7 +101,7 @@ async fn run(cli: Cli) -> Result<()> {
         _ => {}
     }
 
-    let requires_key = !matches!(
+    let requires_auth = !matches!(
         cli.command,
         Commands::Version | Commands::Inventory(_) | Commands::Region
     );
@@ -109,14 +110,16 @@ async fn run(cli: Cli) -> Result<()> {
         cli.base_url.as_deref(),
         cli.org.as_deref(),
     )?;
-    let api_key = if requires_key {
-        resolved.api_key.ok_or(CliError::NotAuthenticated)?
-    } else {
-        resolved.api_key.unwrap_or_default()
+    let auth = match resolved.credential {
+        Some(credential) => Some(Auth::from_stored(credential)?),
+        None => None,
     };
+    if requires_auth && auth.is_none() {
+        return Err(CliError::NotAuthenticated);
+    }
 
     let client = Client::builder()
-        .api_key(api_key)
+        .auth(auth)
         .base_url(resolved.base_url.clone())
         .build()?;
     let ctx = Context::new(
@@ -141,6 +144,7 @@ async fn run(cli: Cli) -> Result<()> {
         Commands::Project(cmd) => commands::project::handle(&ctx, cmd).await,
         Commands::Inventory(cmd) => commands::inventory::handle(&ctx, cmd).await,
         Commands::Region => commands::region::handle(&ctx).await,
+        Commands::Balance => commands::balance::handle(&ctx).await,
         Commands::Whoami => commands::whoami::handle(&ctx).await,
         Commands::Version => commands::version::handle(&ctx).await,
     }

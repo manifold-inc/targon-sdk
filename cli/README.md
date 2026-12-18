@@ -32,6 +32,42 @@ targon project use proj_123
 targon vm deploy --name dev --image ubuntu --resource gpu-small
 ```
 
+## Authentication
+
+A Bittensor hotkey is the account. Spend gamma at the Targon service hotkey and
+every request signed by that hotkey is paid from the credit — no signup, no API
+key, no linking. The CLI signs each request with `btauth/1` (sr25519 over the
+method, target, body hash and a single-use nonce), naming the service hotkey as
+the receiver.
+
+```bash
+# Pick a wallet from ~/.bittensor/wallets
+targon auth login --wallet gamma --hotkey-name default --receiver <SERVICE_HOTKEY_SS58>
+
+# Or paste the secret: mnemonic, 0x seed, or //URI
+targon auth login --hotkey "<MNEMONIC>"
+
+# API token (bearer)
+targon auth login --api-key <TOKEN>
+
+targon auth status
+targon auth logout
+
+targon balance
+```
+
+`targon balance` prints spendable USD: the hotkey's own credit when the
+profile signs with a hotkey, the selected org's with `--org <slug>`, or every
+org under a bearer token. `--json` emits the raw balance object.
+
+A hotkey's personal organization is its lowercase ss58, and that is what
+`targon auth login` selects when the profile has no organization yet. The
+receiver is remembered per profile; it can also be supplied with
+`TARGON_SERVICE_HOTKEY`.
+
+Credentials live in `~/.targon/credentials-<profile>` at mode 0600. Files
+written before this format held a bare API token and are still read as bearer.
+
 ## Bare metal
 
 Bare metal servers are region-scoped and always require at least one SSH key —

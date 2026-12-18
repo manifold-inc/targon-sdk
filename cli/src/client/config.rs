@@ -1,5 +1,7 @@
 use std::time::Duration;
 
+use crate::auth::Auth;
+
 pub const DEFAULT_BASE_URL: &str = "https://api.targon.com";
 pub const API_VERSION: &str = "/tha/v3";
 pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(30);
@@ -7,15 +9,17 @@ pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(30);
 #[derive(Debug, Clone)]
 pub struct ClientConfig {
     pub base_url: String,
-    pub api_key: String,
+    /// `None` for the unauthenticated endpoints; every other request carries
+    /// either a bearer token or a `btauth/1` signature.
+    pub auth: Option<Auth>,
     pub timeout: Duration,
 }
 
 impl ClientConfig {
-    pub fn new(api_key: impl Into<String>) -> Self {
+    pub fn new(auth: Option<Auth>) -> Self {
         Self {
             base_url: DEFAULT_BASE_URL.to_string(),
-            api_key: api_key.into(),
+            auth,
             timeout: DEFAULT_TIMEOUT,
         }
     }

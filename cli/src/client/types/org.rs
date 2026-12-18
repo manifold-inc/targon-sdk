@@ -111,3 +111,26 @@ pub struct Credits {
     pub credits: f64,
     pub currency: String,
 }
+
+/// `GET /me/balance` for the signing hotkey: USD decimal strings.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Balance {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hotkey: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub org: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub org_type: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub role: Option<String>,
+    pub credited_usd: String,
+    pub used_usd: String,
+    pub remaining_usd: String,
+}
+
+/// `GET /me/balance` for a bearer token with no parameter.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Balances {
+    #[serde(default)]
+    pub orgs: Vec<Balance>,
+}

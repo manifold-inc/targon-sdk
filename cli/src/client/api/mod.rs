@@ -1,3 +1,4 @@
+pub mod balance;
 pub mod inventory;
 pub mod orgs;
 pub mod projects;
@@ -6,6 +7,7 @@ pub mod tokens;
 pub mod version;
 pub mod workloads;
 
+pub use balance::BalanceApi;
 pub use inventory::InventoryApi;
 pub use orgs::{CreditsApi, Members, Orgs, WalletApi};
 pub use projects::Projects;
