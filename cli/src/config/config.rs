@@ -101,7 +101,7 @@ pub fn resolve(
 
     let (credential, credential_source) = resolve_credential(&profile_name)?;
 
-    // Credentials may exist without a config entry (e.g. login before this was fixed).
+    // A credentials file may exist without a config entry.
     if !config.profiles.contains_key(&profile_name) && credential.is_some() {
         ensure_profile(&profile_name, base_url_override)?;
     }
@@ -115,10 +115,11 @@ pub fn resolve(
 
     let mut org = resolve_org(profile, org_override, env_org().as_deref());
     if org.is_none() {
-        // A hotkey's personal org is its lowercase ss58; that is where gamma is
-        // credited, so it is the natural default for hotkey credentials.
+        // A hotkey's personal org has the hotkey address as its slug, and that
+        // is where gamma is credited, so it is the default for hotkey
+        // credentials. Slugs are matched without regard to case.
         if let Some(StoredCredential::Hotkey { hotkey, .. }) = &credential {
-            org = Some(hotkey.to_lowercase());
+            org = Some(hotkey.clone());
         }
     }
     let project = project_for_org(profile, org.as_deref());
@@ -326,8 +327,8 @@ fn env_credential() -> Result<Option<StoredCredential>> {
     }))
 }
 
-/// Reads `~/.targon/credentials-<profile>`. A file that is not JSON predates
-/// this format: it holds a bare API token and is read as a bearer credential.
+/// Reads `~/.targon/credentials-<profile>`. Older versions wrote a bare API
+/// token there, so a file that is not JSON is read as a bearer credential.
 pub fn load_credential(profile: &str) -> Result<Option<StoredCredential>> {
     let path = default::credentials_file(profile);
     let raw = match fs::read_to_string(&path) {
@@ -341,7 +342,10 @@ pub fn load_credential(profile: &str) -> Result<Option<StoredCredential>> {
     }
     if raw.starts_with('{') {
         return serde_json::from_str(raw).map(Some).map_err(|e| {
-            CliError::Config(format!("invalid credentials at {}: {e}", path.display()))
+            CliError::Config(format!(
+                "invalid credentials at {}: {e}\nrun: targon auth login",
+                path.display()
+            ))
         });
     }
     Ok(Some(StoredCredential::Bearer {

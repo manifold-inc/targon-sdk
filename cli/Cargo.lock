@@ -1939,7 +1939,7 @@ dependencies = [
 
 [[package]]
 name = "targon-cli"
-version = "4.2.0"
+version = "4.2.1"
 dependencies = [
  "blake2",
  "bs58",

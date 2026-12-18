@@ -60,13 +60,14 @@ targon balance
 profile signs with a hotkey, the selected org's with `--org <slug>`, or every
 org under a bearer token. `--json` emits the raw balance object.
 
-A hotkey's personal organization is its lowercase ss58, and that is what
-`targon auth login` selects when the profile has no organization yet. The
-receiver is remembered per profile; it can also be supplied with
-`TARGON_SERVICE_HOTKEY`.
+A hotkey's personal organization has the hotkey's ss58 as its slug, exactly as
+the address is written, and that is what `targon auth login` selects when the
+profile has no organization yet. The receiver is remembered per profile; it can
+also be supplied with `TARGON_SERVICE_HOTKEY`.
 
-Credentials live in `~/.targon/credentials-<profile>` at mode 0600. Files
-written before this format held a bare API token and are still read as bearer.
+Credentials live in `~/.targon/credentials-<profile>` as JSON at mode 0600. A
+file holding only a bare API token, as older versions wrote it, is still read
+as a bearer token.
 
 ## Bare metal
 

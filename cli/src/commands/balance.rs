@@ -11,13 +11,7 @@ use crate::output::{format, style, table};
 pub async fn handle(ctx: &Context) -> Result<()> {
     let api = ctx.client.balance();
     let hotkey = ctx.client.auth().and_then(Auth::hotkey_ss58);
-    // The hotkey's own org is just its address; asking for it by name would
-    // require an account, while the hotkey balance reads as zeros.
-    let personal = hotkey.map(str::to_lowercase);
-    let org = ctx
-        .org
-        .as_deref()
-        .filter(|org| personal.as_deref() != Some(org.to_lowercase().as_str()));
+    let org = ctx.org.as_deref().filter(|org| hotkey != Some(*org));
 
     if let Some(org) = org {
         let balance = api.for_org(org).await?;

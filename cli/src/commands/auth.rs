@@ -196,9 +196,7 @@ fn store_hotkey(
     )?;
     config::set_service_hotkey(Some(profile), Some(receiver.clone()))?;
 
-    // A hotkey's personal org is its lowercase ss58, and that is where gamma is
-    // credited. Select it unless the profile already names an organization.
-    let personal_org = hotkey.to_lowercase();
+    let personal_org = hotkey.clone();
     let org = match Config::load()?.profile(profile)?.org.clone() {
         Some(org) => org,
         None => {
