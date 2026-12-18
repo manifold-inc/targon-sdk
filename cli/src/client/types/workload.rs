@@ -296,14 +296,3 @@ pub struct LogOptions {
     pub previous: bool,
     pub log_type: Option<String>,
 }
-
-#[derive(Debug, Clone, Serialize)]
-pub struct VerifyWorkloadRequest {
-    pub uid: String,
-    pub digest: String,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct VerifyWorkloadResponse {
-    pub verified: bool,
-}

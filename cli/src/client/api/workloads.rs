@@ -6,8 +6,8 @@ use crate::client::http::HttpClient;
 use crate::client::pagination::{List, Page};
 use crate::client::types::{
     BmImage, CreateWorkloadRequest, ListWorkloadsParams, LogOptions, ReinstallWorkloadRequest,
-    UpdateWorkloadRequest, VerifyWorkloadRequest, VerifyWorkloadResponse, VmImage, Workload,
-    WorkloadEvent, WorkloadOperationResponse, WorkloadStateResponse,
+    UpdateWorkloadRequest, VmImage, Workload, WorkloadEvent, WorkloadOperationResponse,
+    WorkloadStateResponse,
 };
 
 #[derive(Debug, Clone)]
@@ -139,12 +139,6 @@ impl Workloads {
     pub async fn bm_images(&self) -> Result<Vec<BmImage>> {
         self.http
             .get(&format!("{}/bm-images", self.base_path))
-            .await
-    }
-
-    pub async fn verify(&self, req: &VerifyWorkloadRequest) -> Result<VerifyWorkloadResponse> {
-        self.http
-            .post(&format!("{}/verify", self.base_path), req)
             .await
     }
 }
