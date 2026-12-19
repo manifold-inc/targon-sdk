@@ -1,6 +1,4 @@
-use std::result::Result as StdResult;
-
-pub type Result<T> = StdResult<T, ClientError>;
+pub type Result<T, E = ClientError> = std::result::Result<T, E>;
 
 #[derive(Debug, thiserror::Error)]
 pub enum ClientError {
@@ -16,6 +14,9 @@ pub enum ClientError {
 
     #[error("failed to decode response: {0}")]
     Decode(String),
+
+    #[error("failed to encode request: {0}")]
+    Encode(String),
 
     #[error("invalid client config: {0}")]
     InvalidConfig(String),

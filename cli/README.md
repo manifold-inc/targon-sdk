@@ -32,6 +32,71 @@ targon project use proj_123
 targon vm deploy --name dev --image ubuntu --resource gpu-small
 ```
 
+## Authentication
+
+A Bittensor hotkey is the account. Spend gamma at the Targon service hotkey and
+every request signed by that hotkey is paid from the credit — no signup, no API
+key, no linking. The CLI signs each request with `btauth/1` (sr25519 over the
+method, target, body hash and a single-use nonce), naming the service hotkey as
+the receiver.
+
+```bash
+# Pick a wallet from ~/.bittensor/wallets
+targon auth login --wallet gamma --hotkey-name default --receiver <SERVICE_HOTKEY_SS58>
+
+# Or paste the secret: mnemonic, 0x seed, or //URI
+targon auth login --hotkey "<MNEMONIC>"
+
+# API token (bearer)
+targon auth login --api-key <TOKEN>
+
+targon auth status
+targon auth logout
+
+targon balance
+```
+
+`targon balance` prints spendable USD: the hotkey's own credit when the
+profile signs with a hotkey, the selected org's with `--org <slug>`, or every
+org under a bearer token. `--json` emits the raw balance object.
+
+A hotkey's personal organization has the hotkey's ss58 as its slug, exactly as
+the address is written, and that is what `targon auth login` selects when the
+profile has no organization yet. The receiver is remembered per profile; it can
+also be supplied with `TARGON_SERVICE_HOTKEY`.
+
+Credentials live in `~/.targon/credentials-<profile>` as JSON at mode 0600. A
+file holding only a bare API token, as older versions wrote it, is still read
+as a bearer token.
+
+## Profiles
+
+A profile is one login together with its organization, default projects and API
+base URL. Every command acts on the current profile, and `targon auth login`
+logs in to it. Keep a second identity in its own profile instead of logging in
+over the first:
+
+```bash
+targon profile create hotkey      # creates it and switches to it
+targon auth login --wallet gamma --receiver <SERVICE_HOTKEY_SS58>
+
+targon profile list
+targon profile use default
+targon profile rename hotkey gamma
+targon profile delete gamma       # not the current one
+```
+
+`targon --base-url <URL> profile create <name>` saves the base URL with the new
+profile. Names use letters, digits, `-` and `_`.
+
+`TARGON_PROFILE=<name>` selects a profile for one command or one shell without
+changing the current one.
+
+Logging in to a profile that holds a different identity asks first on a
+terminal; `--yes` skips the question. If the profile had selected the old
+hotkey's own organization, that selection is dropped, and so it is on
+`targon auth logout`. An organization chosen with `targon org use` is kept.
+
 ## Bare metal
 
 Bare metal servers are region-scoped and always require at least one SSH key —

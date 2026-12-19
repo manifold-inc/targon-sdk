@@ -4,6 +4,7 @@ use clap::error::ErrorKind;
 use clap::{CommandFactory, Parser};
 use clap_complete::generate;
 
+use targon_cli::auth::Auth;
 use targon_cli::cli::{Cli, Commands};
 use targon_cli::client::Client;
 use targon_cli::commands::{self, Context};
@@ -80,13 +81,10 @@ async fn run(cli: Cli) -> Result<()> {
 
     match &cli.command {
         Commands::Auth(cmd) => {
-            return commands::auth::handle(
-                cmd,
-                cli.profile.as_deref(),
-                cli.base_url.as_deref(),
-                cli.org.as_deref(),
-            )
-            .await;
+            return commands::auth::handle(cmd, cli.base_url.as_deref(), cli.org.as_deref()).await;
+        }
+        Commands::Profile(cmd) => {
+            return commands::profile::handle(cmd, cli.base_url.as_deref(), cli.json);
         }
         Commands::Completion { shell } => {
             generate(
@@ -100,23 +98,21 @@ async fn run(cli: Cli) -> Result<()> {
         _ => {}
     }
 
-    let requires_key = !matches!(
+    let requires_auth = !matches!(
         cli.command,
         Commands::Version | Commands::Inventory(_) | Commands::Region
     );
-    let resolved = config::resolve(
-        cli.profile.as_deref(),
-        cli.base_url.as_deref(),
-        cli.org.as_deref(),
-    )?;
-    let api_key = if requires_key {
-        resolved.api_key.ok_or(CliError::NotAuthenticated)?
-    } else {
-        resolved.api_key.unwrap_or_default()
+    let resolved = config::resolve(cli.base_url.as_deref(), cli.org.as_deref())?;
+    let auth = match resolved.credential {
+        Some(credential) => Some(Auth::from_stored(credential)?),
+        None => None,
     };
+    if requires_auth && auth.is_none() {
+        return Err(CliError::NotAuthenticated);
+    }
 
     let client = Client::builder()
-        .api_key(api_key)
+        .auth(auth)
         .base_url(resolved.base_url.clone())
         .build()?;
     let ctx = Context::new(
@@ -129,7 +125,9 @@ async fn run(cli: Cli) -> Result<()> {
     );
 
     match &cli.command {
-        Commands::Auth(_) | Commands::Completion { .. } => unreachable!("handled above"),
+        Commands::Auth(_) | Commands::Profile(_) | Commands::Completion { .. } => {
+            unreachable!("handled above")
+        }
         Commands::Workload(cmd) => commands::workload::handle(&ctx, cmd).await,
         Commands::Org(cmd) => commands::org::handle(&ctx, cmd).await,
         Commands::Member(cmd) => commands::member::handle(&ctx, cmd).await,
@@ -141,6 +139,7 @@ async fn run(cli: Cli) -> Result<()> {
         Commands::Project(cmd) => commands::project::handle(&ctx, cmd).await,
         Commands::Inventory(cmd) => commands::inventory::handle(&ctx, cmd).await,
         Commands::Region => commands::region::handle(&ctx).await,
+        Commands::Balance => commands::balance::handle(&ctx).await,
         Commands::Whoami => commands::whoami::handle(&ctx).await,
         Commands::Version => commands::version::handle(&ctx).await,
     }

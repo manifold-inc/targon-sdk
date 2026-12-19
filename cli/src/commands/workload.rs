@@ -9,7 +9,7 @@ use futures_util::{pin_mut, StreamExt};
 use crate::client::pagination::Page;
 use crate::client::types::{
     CreateWorkloadRequest, ListWorkloadsParams, LogOptions, Port, PortProtocol, PortRouting,
-    VerifyWorkloadRequest, Workload,
+    Workload,
 };
 use crate::client::ClientError;
 use crate::commands::Context;
@@ -106,8 +106,6 @@ pub enum WorkloadCommands {
         #[arg(long)]
         cursor: Option<String>,
     },
-    /// Verify a workload digest
-    Verify { uid: String, digest: String },
 }
 
 pub async fn handle(ctx: &Context, cmd: &WorkloadCommands) -> Result<()> {
@@ -156,7 +154,6 @@ pub async fn handle(ctx: &Context, cmd: &WorkloadCommands) -> Result<()> {
         WorkloadCommands::Events { uid, limit, cursor } => {
             events(ctx, uid, *limit, cursor.clone()).await
         }
-        WorkloadCommands::Verify { uid, digest } => verify(ctx, uid, digest).await,
     }
 }
 
@@ -404,26 +401,6 @@ async fn events(ctx: &Context, uid: &str, limit: u32, cursor: Option<String>) ->
     }
     table::print(&t);
     table::summary(plural(events.items.len(), "event"));
-    Ok(())
-}
-
-async fn verify(ctx: &Context, uid: &str, digest: &str) -> Result<()> {
-    let result = ctx
-        .client
-        .workloads(ctx.org()?)
-        .verify(&VerifyWorkloadRequest {
-            uid: uid.to_string(),
-            digest: digest.to_string(),
-        })
-        .await?;
-    if ctx.json() {
-        return format::print_json(&result);
-    }
-    if result.verified {
-        style::success(format!("verified digest for workload {uid}"));
-    } else {
-        style::error(format!("digest did not verify for workload {uid}"));
-    }
     Ok(())
 }
 
