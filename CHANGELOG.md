@@ -9,6 +9,15 @@ Component releases use prefixed tags (`cli/vX.Y.Z`, `python/vX.Y.Z`, …).
 
 ## [Unreleased]
 
+## [cli/4.3.0] - 2026-12-18
+### Added
+- Added `btauth/1` authentication: `targon auth login` can sign requests with a Bittensor hotkey instead of an API token.
+- Added `targon profile` commands (`create`, `use`, `list`, `rename`, `delete`) and `TARGON_PROFILE`.
+- Added `targon balance`.
+
+### Removed
+- Removed the global `--profile` flag; use `targon profile use <name>` or `TARGON_PROFILE`.
+
 ## [4.0.0] - 2026-11-11
 
 Coordinated release of the Go (`libs/go/v4.0.0`), Python (`python/v4.0.0`),
