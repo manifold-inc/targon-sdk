@@ -114,7 +114,9 @@ two optional peer dependencies that are imported lazily only by the
 npm install @polkadot/keyring@14.0.3 @polkadot/util-crypto@14.0.3
 ```
 
-A prebuilt `BtauthSigner` works without installing those peers.
+A prebuilt `BtauthSigner` works without installing those peers. (Bundlers
+may warn about the lazy optional-peer import reached from the root entry;
+mark `@polkadot/*` external when you supply a prebuilt signer.)
 
 ### Signing protocol
 
@@ -220,9 +222,14 @@ package. Configuration accepts a prebuilt `signer` or exactly one key source
 `keyfileJson`), plus:
 
 - `baseUrl`: service base URL, default `https://api.targon.com`
-- `receiver` / `serviceHotkey`: service hotkey aliases; defaults to
-  `DEFAULT_RECEIVER` when using the default service document URL and is
-  validated against the document's publishers
+- `receiver` / `serviceHotkey`: service hotkey aliases; defaults to the
+  pinned Targon receiver `DEFAULT_RECEIVER` (`5ERJ…rsJ8`). Signed requests
+  on the default service document URL with no explicit receiver trust that
+  pinned constant without fetching `gamma.json`. Whenever a service document
+  is fetched (including `serviceDocument()`, `resolveGammaPayment()`,
+  document-resolved `balance()`, a custom `serviceDocumentUrl`, or an
+  explicit `receiver`), the receiver is validated against the document's
+  `publishers` and a mismatch raises `ServiceDocumentError`.
 - `organization`: defaults to the signer's SS58 address as-is; overridable
   (pending backend confirmation)
 - `serviceDocumentUrl`: default
@@ -332,16 +339,28 @@ These errors are exported from the root package:
 ### Chain operations (btcli)
 
 The SDK is HTTP-only. Minting and spending gamma, deposits, transfers,
-allowance caps, and service registration remain `btcli` chain extrinsics:
+allowance caps, and service registration remain `btcli` chain extrinsics
+(see the root `README.md` §"Chain steps with `btcli`"):
 
 ```bash
-btcli gamma deposit --netuid 4 --service-hotkey 5ERJLYPFSqWb7pv2NF64AnGjz5dL6DmJrsQ9WjiWy7ANrsJ8
-btcli gamma mint --netuid 4 --service-hotkey 5ERJLYPFSqWb7pv2NF64AnGjz5dL6DmJrsQ9WjiWy7ANrsJ8
-btcli gamma spend --netuid 4 --service-hotkey 5ERJLYPFSqWb7pv2NF64AnGjz5dL6DmJrsQ9WjiWy7ANrsJ8
+# Create a spending hotkey (or use an existing one).
+btcli wallet new-hotkey -H <HOTKEY_NAME>
+
+# Mint gamma on SN4 by burning alpha bought with TAO ($1 per gamma).
+btcli gamma mint --netuid 4 --hotkey <HOTKEY_NAME> --amount-tao 10
+
+# Or deposit existing gamma from your coldkey's SN4 balance.
+btcli gamma deposit --netuid 4 --hotkey <HOTKEY_NAME> --amount-gamma 5
+
+# Spend at Targon's SN4 service hotkey. The first spend creates the hotkey's
+# Targon account and credits $1 per gamma (usually within a couple of minutes).
+btcli gamma spend --netuid 4 \
+  --service-hotkey 5ERJLYPFSqWb7pv2NF64AnGjz5dL6DmJrsQ9WjiWy7ANrsJ8 \
+  --amount-gamma 5 -H <HOTKEY_NAME>
 ```
 
-The first spend creates the hotkey account; credited gamma accrues at
-$1/gamma and is usually available within a couple of minutes.
+Credits belong to the hotkey's Targon account, not to an existing
+organization.
 
 Use mock servers in tests; never call `api.targon.com`, `targon.com`, or
 chain RPC endpoints from tests.

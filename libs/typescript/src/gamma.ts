@@ -1,6 +1,5 @@
 import {
   BTAUTH_PROTOCOL,
-  DEFAULT_BALANCE_URL,
   DEFAULT_BASE_URL,
   DEFAULT_RECEIVER,
   DEFAULT_SERVICE_DOCUMENT_URL,
@@ -516,7 +515,7 @@ export class GammaClient {
     let balanceUrl = options.url ?? this.config.balanceUrl;
     if (!balanceUrl) {
       const resolved = await this.resolveGammaPayment();
-      balanceUrl = resolved.balanceUrl || DEFAULT_BALANCE_URL;
+      balanceUrl = resolved.balanceUrl;
     }
     const url = assertHttpUrl(
       /^https?:\/\//i.test(balanceUrl)
@@ -623,11 +622,13 @@ export class GammaClient {
     const signer = await this.ensureSigner();
     const receiver =
       options.receiver !== undefined
-        ? options.receiver
+        ? await this.resolveExplicitReceiver(options.receiver)
         : await this.resolveReceiverForRequest();
     return signWebSocketUpgrade(signer, url, {
       receiver,
       nonceNs: options.nonceNs,
+      nonce: this.config.nonce,
+      sha256Hex: this.config.sha256Hex,
     });
   }
 
@@ -723,19 +724,20 @@ export class GammaClient {
           );
         }
       }
-      const effectiveReceiver = this.configuredReceiver ??
-        (this.isDefaultServiceDocumentUrl() ? DEFAULT_RECEIVER : undefined);
-      if (effectiveReceiver && document.publishers !== undefined) {
-        const listed = document.publishers.some(
-          (publisher) =>
-            publisher.hotkey === effectiveReceiver &&
-            (this.config.netuid === undefined || publisher.netuid === this.config.netuid),
+      // Whenever a document is fetched, the receiver in use (explicit, or the
+      // pinned Targon default) must appear in its publishers.
+      const effectiveReceiver = this.configuredReceiver ?? DEFAULT_RECEIVER;
+      const listed = (document.publishers ?? []).some(
+        (publisher) =>
+          publisher.hotkey === effectiveReceiver &&
+          (this.config.netuid === undefined || publisher.netuid === this.config.netuid),
+      );
+      if (!listed) {
+        throw new ServiceDocumentError(
+          `receiver ${effectiveReceiver} is not listed in the service document publishers${
+            this.config.netuid !== undefined ? ` for netuid ${this.config.netuid}` : ""
+          }`,
         );
-        if (!listed) {
-          throw new ServiceDocumentError(
-            `receiver ${effectiveReceiver} is not listed in the service document publishers`,
-          );
-        }
       }
       this.documentCache = { url, document };
       return document;
@@ -748,6 +750,7 @@ export class GammaClient {
   private selectPublisher(
     doc: ServiceDocument,
     docUrl: string,
+    receiverOverride?: string,
   ): { serviceHotkey: string; netuid?: number } {
     const publishers = (doc.publishers ?? []).filter(
       (publisher) => typeof publisher.hotkey === "string" && publisher.hotkey,
@@ -757,58 +760,49 @@ export class GammaClient {
         "service document has no publishers; cannot resolve the service hotkey",
       );
     }
-    const configured =
-      this.configuredReceiver ??
-      (this.isDefaultServiceDocumentUrl() ? DEFAULT_RECEIVER : undefined);
-    if (configured) {
-      const match = publishers.find(
-        (publisher) =>
-          publisher.hotkey === configured &&
-          (this.config.netuid === undefined || publisher.netuid === this.config.netuid),
-      );
-      if (!match) {
-        throw new ServiceDocumentError(
-          `receiver ${configured} is not listed in the service document publishers${this.config.netuid !== undefined ? ` for netuid ${this.config.netuid}` : ""} (document ${docUrl})`,
-        );
-      }
-      return { serviceHotkey: configured, netuid: match.netuid };
-    }
-    if (this.config.netuid !== undefined) {
-      const matches = publishers.filter(
-        (publisher) => publisher.netuid === this.config.netuid,
-      );
-      if (matches.length === 0) {
-        throw new ServiceDocumentError(
-          `service document lists no publisher for netuid ${this.config.netuid}`,
-        );
-      }
-      const unique = [...new Set(matches.map((publisher) => publisher.hotkey))];
-      if (unique.length !== 1) {
-        throw new ServiceDocumentError(
-          `service document lists ${unique.length} publishers for netuid ${this.config.netuid}; set receiver/serviceHotkey to choose one`,
-        );
-      }
-      return { serviceHotkey: unique[0]!, netuid: this.config.netuid };
-    }
-    const unique = [...new Set(publishers.map((publisher) => publisher.hotkey))];
-    if (unique.length !== 1) {
+    const receiver = receiverOverride ?? this.configuredReceiver ?? DEFAULT_RECEIVER;
+    const match = publishers.find(
+      (publisher) =>
+        publisher.hotkey === receiver &&
+        (this.config.netuid === undefined || publisher.netuid === this.config.netuid),
+    );
+    if (!match) {
       throw new ServiceDocumentError(
-        `service document lists ${unique.length} publishers; set receiver/serviceHotkey or netuid to choose one`,
+        `receiver ${receiver} is not listed in the service document publishers${
+          this.config.netuid !== undefined ? ` for netuid ${this.config.netuid}` : ""
+        } (document ${docUrl})`,
       );
     }
-    return { serviceHotkey: unique[0]!, netuid: publishers[0]!.netuid };
+    return { serviceHotkey: receiver, netuid: match.netuid };
+  }
+
+  private async resolveExplicitReceiver(receiver: string | null): Promise<string | null> {
+    if (receiver === null) return null;
+    const doc = this.documentCache?.document ?? (await this.serviceDocument());
+    const docUrl =
+      this.documentCache?.url ??
+      this.config.serviceDocumentUrl ??
+      DEFAULT_SERVICE_DOCUMENT_URL;
+    return this.selectPublisher(doc, docUrl, receiver).serviceHotkey;
   }
 
   private async resolveReceiverForRequest(): Promise<string | null> {
-    if (this.configuredReceiver) return this.configuredReceiver;
-    if (this.documentCache) {
-      return this.selectPublisher(this.documentCache.document, this.documentCache.url)
-        .serviceHotkey;
+    // Trust the pinned Targon receiver without a network fetch only for the
+    // default document URL with no explicit receiver. Any custom document URL
+    // or explicit receiver validates against the fetched document's publishers.
+    if (
+      this.configuredReceiver === undefined &&
+      this.isDefaultServiceDocumentUrl() &&
+      this.documentCache === undefined
+    ) {
+      return DEFAULT_RECEIVER;
     }
-    if (this.isDefaultServiceDocumentUrl()) return DEFAULT_RECEIVER;
-    const doc = await this.serviceDocument();
-    return this.selectPublisher(doc, this.config.serviceDocumentUrl ?? DEFAULT_SERVICE_DOCUMENT_URL)
-      .serviceHotkey;
+    const doc = this.documentCache?.document ?? (await this.serviceDocument());
+    const docUrl =
+      this.documentCache?.url ??
+      this.config.serviceDocumentUrl ??
+      DEFAULT_SERVICE_DOCUMENT_URL;
+    return this.selectPublisher(doc, docUrl).serviceHotkey;
   }
 
   private async send(input: {
@@ -839,7 +833,7 @@ export class GammaClient {
       }
       const receiver =
         input.receiver !== undefined
-          ? input.receiver
+          ? await this.resolveExplicitReceiver(input.receiver)
           : await this.resolveReceiverForRequest();
       const signedHeaders = await signBtauthRequest(input.signer, {
         method: input.method,

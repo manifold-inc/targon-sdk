@@ -99,7 +99,6 @@ function gamma(
 ): GammaClient {
   return new GammaClient({
     signer: alice,
-    receiver: bob.ss58Address,
     fetch,
     ...config,
   });
@@ -215,19 +214,20 @@ describe("service document parsing and validation", () => {
     assert.equal(fetch.calls.length, 1);
   });
 
-  it("selects publishers by configured receiver or netuid, never guessing", async () => {
-    const other = gamma(
+  it("validates the receiver against publishers whenever a document is fetched", async () => {
+    // Custom document URL without an explicit receiver uses the pinned Targon
+    // default and errors when that receiver is absent from publishers.
+    const defaultOnCustom = gamma(
       mockFetch(json(fixtures.otherPublisher)),
       {
         receiver: undefined,
         serviceDocumentUrl: "https://example.com/gamma.json",
       },
     );
-    assert.deepEqual(await other.resolveGammaPayment(), {
-      serviceHotkey: alice.ss58Address,
-      balanceUrl: "https://example.com/balance",
-      netuid: 4,
-    });
+    await assert.rejects(
+      defaultOnCustom.resolveGammaPayment(),
+      /not listed in the service document publishers/,
+    );
 
     const explicit = gamma(
       mockFetch(json(fixtures.otherPublisher)),
@@ -236,7 +236,11 @@ describe("service document parsing and validation", () => {
         serviceDocumentUrl: "https://example.com/gamma.json",
       },
     );
-    assert.equal((await explicit.resolveGammaPayment()).serviceHotkey, alice.ss58Address);
+    assert.deepEqual(await explicit.resolveGammaPayment(), {
+      serviceHotkey: alice.ss58Address,
+      balanceUrl: "https://example.com/balance",
+      netuid: 4,
+    });
 
     const mismatch = gamma(
       mockFetch(json(fixtures.otherPublisher)),
@@ -247,7 +251,42 @@ describe("service document parsing and validation", () => {
     );
     await assert.rejects(mismatch.resolveGammaPayment(), /not listed/);
 
-    const byNetuid = gamma(
+    // A custom receiver on the default document URL still fetches and validates.
+    const customReceiverFetch = mockFetch(json(fixtures.full));
+    const customReceiver = gamma(customReceiverFetch, {
+      receiver: alice.ss58Address,
+    });
+    await assert.rejects(customReceiver.request("GET", "/me/balance"), /not listed/);
+    assert.equal(customReceiverFetch.calls.length, 1);
+    assert.equal(String(customReceiverFetch.calls[0]![0]), DEFAULT_SERVICE_DOCUMENT_URL);
+
+    // Per-request receiver overrides are validated the same way.
+    const overrideFetch = mockFetch(json(fixtures.full));
+    await assert.rejects(
+      gamma(overrideFetch).request("GET", "/me/balance", {
+        receiver: bob.ss58Address,
+      }),
+      /not listed/,
+    );
+    assert.equal(overrideFetch.calls.length, 1);
+    assert.equal(String(overrideFetch.calls[0]![0]), DEFAULT_SERVICE_DOCUMENT_URL);
+
+    // Multi-publisher document: the pinned default matches its netuid 4 entry.
+    const multiDefault = gamma(
+      mockFetch(json(fixtures.unknown)),
+      {
+        receiver: undefined,
+        serviceDocumentUrl: "https://example.com/gamma.json",
+      },
+    );
+    assert.deepEqual(await multiDefault.resolveGammaPayment(), {
+      serviceHotkey: DEFAULT_RECEIVER,
+      balanceUrl: "https://example.com/balance",
+      netuid: 4,
+    });
+
+    // Selecting another publisher requires configuring it explicitly.
+    const otherNetuid = gamma(
       mockFetch(json(fixtures.unknown)),
       {
         receiver: undefined,
@@ -255,16 +294,31 @@ describe("service document parsing and validation", () => {
         serviceDocumentUrl: "https://example.com/gamma.json",
       },
     );
-    assert.equal((await byNetuid.resolveGammaPayment()).serviceHotkey, alice.ss58Address);
+    await assert.rejects(otherNetuid.resolveGammaPayment(), /not listed.*netuid 999/);
 
-    const ambiguous = gamma(
+    const explicitNetuid = gamma(
       mockFetch(json(fixtures.unknown)),
       {
-        receiver: undefined,
+        receiver: alice.ss58Address,
+        netuid: 999,
         serviceDocumentUrl: "https://example.com/gamma.json",
       },
     );
-    await assert.rejects(ambiguous.resolveGammaPayment(), /2 publishers/);
+    assert.deepEqual(await explicitNetuid.resolveGammaPayment(), {
+      serviceHotkey: alice.ss58Address,
+      balanceUrl: "https://example.com/balance",
+      netuid: 999,
+    });
+
+    const wrongNetuid = gamma(
+      mockFetch(json(fixtures.unknown)),
+      {
+        receiver: alice.ss58Address,
+        netuid: 4,
+        serviceDocumentUrl: "https://example.com/gamma.json",
+      },
+    );
+    await assert.rejects(wrongNetuid.resolveGammaPayment(), /not listed.*netuid 4/);
   });
 
   it("rejects invalid gamma documents", async () => {
@@ -335,9 +389,18 @@ describe("service document parsing and validation", () => {
 
 describe("GammaClient signed requests", () => {
   it("reproduces the golden payload from the wire and verifies the signature", async () => {
-    const fetch = mockFetch(json({ ok: true }));
+    // Custom receiver (fixture //Bob) requires a fetched document listing it.
+    const fetch = mockFetch(
+      json({
+        ...fixtures.full,
+        publishers: [{ netuid: 4, hotkey: bob.ss58Address }],
+      }),
+      json({ ok: true }),
+    );
     const client = gamma(fetch, {
       baseUrl: "https://example.test",
+      receiver: bob.ss58Address,
+      serviceDocumentUrl: "https://example.com/gamma.json",
       nonce: () => 1752076800000000000n,
     });
     const result = await client.request<{ ok: boolean }>("POST", "/generate", {
@@ -346,8 +409,9 @@ describe("GammaClient signed requests", () => {
       contentType: "application/json",
     });
     assert.deepEqual(result, { ok: true });
-    assert.equal(fetch.calls.length, 1);
-    const call = fetch.calls[0]!;
+    assert.equal(fetch.calls.length, 2);
+    assert.equal(String(fetch.calls[0]![0]), "https://example.com/gamma.json");
+    const call = fetch.calls[1]!;
     assert.equal(String(call[0]), "https://example.test/generate?stream=false");
     const init = call[1] as RequestInit;
     assert.equal(init.method, "POST");
@@ -541,15 +605,30 @@ describe("GammaClient signed requests", () => {
   });
 
   it("defaults the receiver to the Targon service hotkey and resolves custom documents", async () => {
+    // Default document URL + no explicit receiver trusts the pinned constant
+    // without fetching gamma.json.
     const defaultFetch = mockFetch(json({ ok: true }));
     const defaultClient = gamma(defaultFetch, { receiver: undefined });
     await defaultClient.request("GET", "/me/balance");
     assert.equal(header((defaultFetch.calls[0]![1] as RequestInit).headers, BT_HEADER_RECEIVER), DEFAULT_RECEIVER);
     assert.equal(defaultFetch.calls.length, 1);
 
+    // A custom document URL is fetched and the pinned receiver must be listed;
+    // mismatch errors before the API request is sent.
+    const rejectedFetch = mockFetch(json(fixtures.otherPublisher));
+    const rejected = gamma(rejectedFetch, {
+      receiver: undefined,
+      serviceDocumentUrl: "https://example.com/gamma.json",
+      baseUrl: "https://api.example.test",
+    });
+    await assert.rejects(rejected.request("GET", "/thing"), /not listed/);
+    assert.equal(rejectedFetch.calls.length, 1);
+    assert.equal(String(rejectedFetch.calls[0]![0]), "https://example.com/gamma.json");
+
+    // An explicit receiver on the custom document validates and is used.
     const customFetch = mockFetch(json(fixtures.otherPublisher), json({ ok: true }));
     const customClient = gamma(customFetch, {
-      receiver: undefined,
+      receiver: alice.ss58Address,
       serviceDocumentUrl: "https://example.com/gamma.json",
       baseUrl: "https://api.example.test",
     });
@@ -721,7 +800,7 @@ describe("GammaClient balance", () => {
     const init = call[1] as RequestInit;
     assert.equal(init.redirect, "manual");
     assert.equal(header(init.headers, "Authorization"), undefined);
-    assert.equal(header(init.headers, BT_HEADER_RECEIVER), bob.ss58Address);
+    assert.equal(header(init.headers, BT_HEADER_RECEIVER), DEFAULT_RECEIVER);
     const rebuilt = await signedCall(call);
     assert.equal(rebuilt.target, `/tha/v3/me/balance?hotkey=${alice.ss58Address}`);
     assert.ok(rebuilt.payload.includes(EMPTY_SHA256));
@@ -1121,6 +1200,33 @@ describe("TargonClient hotkey mode", () => {
     assert.equal(header(noneInit.headers, BT_HEADER_SIGNATURE), undefined);
   });
 
+  it("inherits btauth signer and baseUrl when mounting gamma without overrides", async () => {
+    const fetch = mockFetch(json({ ok: true }));
+    const client = new TargonClient({
+      organization: "acme",
+      apiKey: "pat_secret",
+      baseUrl: "https://staging.example.test",
+      btauth: { signer: alice, receiver: bob.ss58Address },
+      gamma: {},
+      fetch,
+    });
+    assert.ok(client.gamma instanceof GammaClient);
+    assert.deepEqual(await client.gamma!.request("GET", "/generate"), { ok: true });
+    const call = fetch.calls[0]!;
+    assert.equal(String(call[0]), "https://staging.example.test/generate");
+    const init = call[1] as RequestInit;
+    assert.equal(header(init.headers, BT_HEADER_HOTKEY), alice.ss58Address);
+    assert.equal(header(init.headers, BT_HEADER_RECEIVER), DEFAULT_RECEIVER);
+    assert.equal(
+      await verifySr25519(
+        (await signedCall(call)).payload,
+        signatureOf(call),
+        alice.ss58Address,
+      ),
+      true,
+    );
+  });
+
   it("mounts a gamma namespace with its own base URL", async () => {
     const fetch = mockFetch(json({ ok: "gamma" }), json({ ok: "api" }));
     const client = new TargonClient({
@@ -1129,7 +1235,6 @@ describe("TargonClient hotkey mode", () => {
       fetch,
       gamma: {
         signer: alice,
-        receiver: bob.ss58Address,
         baseUrl: "https://gamma.example.test",
       },
     });
@@ -1137,6 +1242,7 @@ describe("TargonClient hotkey mode", () => {
     assert.deepEqual(await client.gamma!.request("GET", "/generate"), { ok: "gamma" });
     assert.equal(String(fetch.calls[0]![0]), "https://gamma.example.test/generate");
     assert.equal(header((fetch.calls[0]![1] as RequestInit).headers, BT_HEADER_SIGNATURE)?.startsWith("0x"), true);
+    assert.equal(header((fetch.calls[0]![1] as RequestInit).headers, BT_HEADER_RECEIVER), DEFAULT_RECEIVER);
 
     await client.request("GET", "/tha/v3/orgs/acme/workloads");
     assert.equal(header((fetch.calls[1]![1] as RequestInit).headers, "Authorization"), "Bearer pat_secret");
@@ -1188,12 +1294,19 @@ describe("TargonClient hotkey mode", () => {
       true,
     );
 
-    const gammaClient = gamma(fetch, { receiver: undefined });
+    const gammaClient = gamma(fetch, {
+      receiver: undefined,
+      nonce: () => 1752076800000000000n,
+      sha256Hex: (data) => {
+        assert.equal(data.byteLength, 0);
+        return EMPTY_SHA256;
+      },
+    });
     const gammaWs = await gammaClient.webSocketHeaders(
       "wss://example.test/tha/v3/ws?ticket=t",
-      { nonceNs: 1752076800000000000n },
     );
     assert.equal(gammaWs[BT_HEADER_RECEIVER], DEFAULT_RECEIVER);
+    assert.equal(gammaWs[BT_HEADER_NONCE], "1752076800000000000");
     assert.equal(
       await verifySr25519(
         [

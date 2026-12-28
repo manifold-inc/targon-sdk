@@ -144,11 +144,24 @@ export class TargonClient {
     this.sandboxTemplates = new SandboxTemplatesService(this);
     this.sandboxes = new SandboxesService(this, this.sandboxTemplates);
     if (config.gamma) {
-      this.gamma = new GammaClient({
+      const gammaConfig: GammaConfig = {
         fetch: config.fetch,
         requestTimeoutMs: config.requestTimeoutMs,
+        baseUrl: this.baseUrl,
         ...config.gamma,
-      });
+      };
+      const hasGammaKeySource =
+        gammaConfig.signer !== undefined ||
+        gammaConfig.uri !== undefined ||
+        gammaConfig.mnemonic !== undefined ||
+        gammaConfig.seed !== undefined ||
+        gammaConfig.wallet !== undefined ||
+        gammaConfig.keyfile !== undefined ||
+        gammaConfig.keyfileJson !== undefined;
+      if (!hasGammaKeySource && this.btauth?.signer) {
+        gammaConfig.signer = this.btauth.signer;
+      }
+      this.gamma = new GammaClient(gammaConfig);
     }
   }
 
