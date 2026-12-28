@@ -270,11 +270,20 @@ err = client.Gamma.DoSigned(ctx, http.MethodPost, "/tha/v3/orgs/acme/workloads",
   supported; decrypt them with `btcli` or pass the seed/phrase directly.
 - **Hotkey-only org:** when `Org` is empty, the default org slug is the
   signer's ss58 address as-is (overridable; pending backend confirmation).
-- **Receiver:** an explicitly configured `Receiver`/`TARGON_SERVICE_HOTKEY`
-  must appear in the service document's `publishers`. When unset, the SDK
-  adopts the document's sole publisher and returns a `ConfigError` if the
-  document lists zero or multiple publishers. `BalanceFor` only signs when the
-  requested hotkey matches the signer; other hotkeys are fetched unsigned.
+- **Auth precedence:** an API key always takes precedence for regular API
+  calls when both an API key and a hotkey are configured (hotkey mode requires
+  no API key); `Gamma.DoSigned`/`Balance` always sign with the hotkey signer,
+  and signed requests never carry `Authorization`.
+- **Receiver:** by default the SDK trusts the pinned Targon receiver
+  `5ERJLYPFSqWb7pv2NF64AnGjz5dL6DmJrsQ9WjiWy7ANrsJ8` without fetching
+  `gamma.json` for signed calls (`DoSigned`, signed WebSocket upgrades, or
+  `Balance`/`BalanceFor` with an explicit `BalanceURL`). Whenever the service
+  document is fetched, or a custom service-document URL or receiver is
+  configured, the receiver is validated against the document's `publishers`:
+  an explicit receiver must be listed; an unset receiver adopts the document's
+  sole publisher and returns a `ConfigError` if the document lists zero or
+  multiple publishers. `BalanceFor` only signs when the requested hotkey
+  matches the signer; other hotkeys are fetched unsigned.
 - **Errors:** HTTP 402 maps to `*InsufficientBalanceError`
   (`errors.Is(err, targon.ErrInsufficientBalance)`,
   `targon.IsInsufficientBalance(err)`); 401 maps to `*AuthenticationError`

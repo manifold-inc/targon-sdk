@@ -10,16 +10,18 @@ import (
 // Client is the Targon API client. Resource services share this client's
 // HTTP transport and organization context.
 type Client struct {
-	cfg              Config
-	http             *http.Client
-	streamHTTP       *http.Client
-	signedHTTP       *http.Client
-	publicHTTP       *http.Client
-	signer           Signer
-	nonces           *nonceSource
-	clock            func() time.Time
-	receiverExplicit bool
-	ownsHTTP         bool
+	cfg                        Config
+	http                       *http.Client
+	streamHTTP                 *http.Client
+	signedHTTP                 *http.Client
+	publicHTTP                 *http.Client
+	signer                     Signer
+	nonces                     *nonceSource
+	clock                      func() time.Time
+	receiverExplicit           bool
+	serviceDocumentURLExplicit bool
+	hotkeyMode                 bool
+	ownsHTTP                   bool
 
 	docCache *serviceDocCache
 
@@ -184,6 +186,8 @@ func New(cfg Config, opts ...Option) (*Client, error) {
 	receiverExplicit := strings.TrimSpace(state.cfg.Receiver) != "" ||
 		strings.TrimSpace(os.Getenv(serviceHotkeyEnv)) != "" ||
 		strings.TrimSpace(os.Getenv(receiverEnv)) != ""
+	serviceDocumentURLExplicit := strings.TrimSpace(state.cfg.ServiceDocumentURL) != "" ||
+		strings.TrimSpace(os.Getenv(serviceDocumentURLEnv)) != ""
 	hotkeyMode := signer != nil && resolved.APIKey == ""
 	if hotkeyMode && strings.TrimSpace(resolved.Org) == "" {
 		// Hotkey mode defaults the org slug to the signer's ss58 address
@@ -207,17 +211,19 @@ func New(cfg Config, opts ...Option) (*Client, error) {
 	}
 
 	c := &Client{
-		cfg:              resolved,
-		http:             httpClient,
-		streamHTTP:       streamClient,
-		signedHTTP:       signedHTTP,
-		publicHTTP:       publicHTTP,
-		signer:           signer,
-		nonces:           nonces,
-		clock:            state.now,
-		receiverExplicit: receiverExplicit,
-		ownsHTTP:         true,
-		docCache:         &serviceDocCache{},
+		cfg:                        resolved,
+		http:                       httpClient,
+		streamHTTP:                 streamClient,
+		signedHTTP:                 signedHTTP,
+		publicHTTP:                 publicHTTP,
+		signer:                     signer,
+		nonces:                     nonces,
+		clock:                      state.now,
+		receiverExplicit:           receiverExplicit,
+		serviceDocumentURLExplicit: serviceDocumentURLExplicit,
+		hotkeyMode:                 hotkeyMode,
+		ownsHTTP:                   true,
+		docCache:                   &serviceDocCache{},
 	}
 	c.initServices()
 	return c, nil
@@ -265,6 +271,15 @@ func validateSigner(signer Signer) error {
 		}
 	}
 	return nil
+}
+
+// needsReceiverValidation reports whether the configured receiver must be
+// resolved/validated against the service document. The pinned Targon receiver
+// with the default service document URL is trusted without fetching the
+// document; a configured receiver or a custom service document URL triggers
+// document fetch and publisher validation.
+func (c *Client) needsReceiverValidation() bool {
+	return c.receiverExplicit || c.serviceDocumentURLExplicit
 }
 
 func (c *Client) initServices() {

@@ -34,13 +34,28 @@ func isolateTargonEnv(t *testing.T) {
 	}
 }
 
+// testServiceDocument serves a minimal valid gamma service document published
+// by publisher so signed gamma calls can validate their receiver without a
+// live network.
+func testServiceDocument(t *testing.T, publisher string) *httptest.Server {
+	t.Helper()
+	body := `{"version":1,"name":"test","publishers":[{"netuid":4,"hotkey":"` + publisher + `"}],"payments":[{"type":"gamma","signature":"btauth/1","balance":"https://example.com/balance"}]}`
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(body))
+	}))
+	t.Cleanup(srv.Close)
+	return srv
+}
+
 func newHotkeyTestClient(t *testing.T, baseURL string, opts ...Option) *Client {
 	t.Helper()
 	isolateTargonEnv(t)
+	docSrv := testServiceDocument(t, bobSS58)
 	all := append([]Option{
 		WithHotkeyURI("//Alice"),
-		WithReceiver("5FHneW46xGXgs5mUiveU4sbTyGBzmstUspZC92UhjJM694ty"), // //Bob as receiver
-		WithServiceDocumentURL(baseURL + "/gamma.json"),
+		WithReceiver(bobSS58), // //Bob as receiver
+		WithServiceDocumentURL(docSrv.URL + "/gamma.json"),
 	}, opts...)
 	c, err := New(Config{
 		BaseURL: baseURL,
@@ -334,6 +349,7 @@ func TestOrgOverrideInHotkeyMode(t *testing.T) {
 
 func TestAPIKeyAndHotkeyNeverSendBothHeaders(t *testing.T) {
 	isolateTargonEnv(t)
+	docSrv := testServiceDocument(t, bobSS58)
 	var mu sync.Mutex
 	seen := map[string]http.Header{}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -351,7 +367,7 @@ func TestAPIKeyAndHotkeyNeverSendBothHeaders(t *testing.T) {
 		Org:     "acme",
 		BaseURL: srv.URL,
 		Timeout: 5 * time.Second,
-	}, WithHotkeyURI("//Alice"), WithReceiver("5FHneW46xGXgs5mUiveU4sbTyGBzmstUspZC92UhjJM694ty"), WithBalanceURL(srv.URL+"/balance"))
+	}, WithHotkeyURI("//Alice"), WithReceiver(bobSS58), WithBalanceURL(srv.URL+"/balance"), WithServiceDocumentURL(docSrv.URL+"/gamma.json"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -382,6 +398,7 @@ func TestAPIKeyAndHotkeyNeverSendBothHeaders(t *testing.T) {
 
 func TestSignedEd25519RequestOverWire(t *testing.T) {
 	isolateTargonEnv(t)
+	docSrv := testServiceDocument(t, bobSS58)
 	seed, _ := hex.DecodeString("abf8e5bdbe30c65656c0a3cbd181ff8a56294a69dfedd27982aace4a76909115")
 	kp, err := KeypairFromSeed(seed, SchemeEd25519)
 	if err != nil {
@@ -394,7 +411,7 @@ func TestSignedEd25519RequestOverWire(t *testing.T) {
 		_, _ = w.Write([]byte(`{}`))
 	}))
 	defer srv.Close()
-	c, err := New(Config{BaseURL: srv.URL, Timeout: 5 * time.Second}, WithKeypair(kp), WithReceiver("5FHneW46xGXgs5mUiveU4sbTyGBzmstUspZC92UhjJM694ty"))
+	c, err := New(Config{BaseURL: srv.URL, Timeout: 5 * time.Second}, WithKeypair(kp), WithReceiver(bobSS58), WithServiceDocumentURL(docSrv.URL+"/gamma.json"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -455,12 +472,14 @@ func TestExperimentalSignedWebSocketUpgrade(t *testing.T) {
 				conn.Close(websocket.StatusNormalClosure, "")
 			}))
 			defer srv.Close()
+			docSrv := testServiceDocument(t, bobSS58)
 			cfg := tc.cfg
 			cfg.BaseURL = srv.URL
 			cfg.Timeout = 5 * time.Second
 			opts := []Option{
 				WithHotkeyURI("//Alice"),
-				WithReceiver("5FHneW46xGXgs5mUiveU4sbTyGBzmstUspZC92UhjJM694ty"),
+				WithReceiver(bobSS58),
+				WithServiceDocumentURL(docSrv.URL + "/gamma.json"),
 			}
 			c, err := New(cfg, opts...)
 			if err != nil {
@@ -490,5 +509,169 @@ func TestExperimentalSignedWebSocketUpgrade(t *testing.T) {
 				t.Fatalf("signed upgrade must not carry Authorization: %q", headers.Get("Authorization"))
 			}
 		})
+	}
+}
+
+func TestDoSignedResolvesReceiverFromDocument(t *testing.T) {
+	t.Run("explicit receiver must be a publisher", func(t *testing.T) {
+		isolateTargonEnv(t)
+		docSrv := testServiceDocument(t, aliceSS58)
+		var calls atomic.Int32
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			calls.Add(1)
+			_, _ = w.Write([]byte(`{}`))
+		}))
+		defer srv.Close()
+		c, err := New(Config{BaseURL: srv.URL, Timeout: 5 * time.Second},
+			WithHotkeyURI("//Alice"),
+			WithReceiver(bobSS58),
+			WithServiceDocumentURL(docSrv.URL+"/gamma.json"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer c.Close()
+		err = c.Gamma.DoSigned(context.Background(), http.MethodGet, "/x", nil, nil, nil)
+		var ce *ConfigError
+		if !errors.As(err, &ce) || ce.ConfigKey != "receiver" {
+			t.Fatalf("expected receiver ConfigError, got %v", err)
+		}
+		if calls.Load() != 0 {
+			t.Fatalf("request must not be sent when receiver validation fails: calls=%d", calls.Load())
+		}
+	})
+
+	t.Run("unset receiver adopts sole publisher", func(t *testing.T) {
+		isolateTargonEnv(t)
+		docSrv := testServiceDocument(t, aliceSS58)
+		var gotReceiver string
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			gotReceiver = r.Header.Get(HeaderBittensorReceiver)
+			verifySignedHTTP(t, r, nil)
+			_, _ = w.Write([]byte(`{}`))
+		}))
+		defer srv.Close()
+		c, err := New(Config{BaseURL: srv.URL, Timeout: 5 * time.Second},
+			WithHotkeyURI("//Alice"),
+			WithServiceDocumentURL(docSrv.URL+"/gamma.json"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer c.Close()
+		if err := c.Gamma.DoSigned(context.Background(), http.MethodGet, "/x", nil, nil, nil); err != nil {
+			t.Fatal(err)
+		}
+		if gotReceiver != aliceSS58 {
+			t.Fatalf("receiver header: got %q want %q", gotReceiver, aliceSS58)
+		}
+	})
+
+	t.Run("multiple publishers require explicit receiver", func(t *testing.T) {
+		isolateTargonEnv(t)
+		body := `{"version":1,"publishers":[{"netuid":4,"hotkey":"` + aliceSS58 + `"},{"netuid":4,"hotkey":"` + bobSS58 + `"}],"payments":[{"type":"gamma","signature":"btauth/1","balance":"https://example.com/balance"}]}`
+		docSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			_, _ = w.Write([]byte(body))
+		}))
+		defer docSrv.Close()
+		c, err := New(Config{BaseURL: "http://127.0.0.1:1", Timeout: time.Second},
+			WithHotkeyURI("//Alice"),
+			WithServiceDocumentURL(docSrv.URL+"/gamma.json"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer c.Close()
+		err = c.Gamma.DoSigned(context.Background(), http.MethodGet, "/x", nil, nil, nil)
+		var ce *ConfigError
+		if !errors.As(err, &ce) || ce.ConfigKey != "receiver" {
+			t.Fatalf("expected receiver ConfigError, got %v", err)
+		}
+	})
+}
+
+func TestSignedWebSocketUpgrade401PreservesReason(t *testing.T) {
+	isolateTargonEnv(t)
+	docSrv := testServiceDocument(t, bobSS58)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		verifySignedHTTP(t, r, nil)
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusUnauthorized)
+		_, _ = w.Write([]byte(`{"error":"Signature nonce is outside the accepted time window","reason":"STALE_SIGNATURE"}`))
+	}))
+	defer srv.Close()
+	c, err := New(Config{BaseURL: srv.URL, Timeout: 5 * time.Second},
+		WithHotkeyURI("//Alice"),
+		WithReceiver(bobSS58),
+		WithServiceDocumentURL(docSrv.URL+"/gamma.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	_, err = c.Sandboxes.Terminals.Connect(ctx, "wrk-1", "term-1", ConnectTerminalOptions{Signed: true})
+	if err == nil {
+		t.Fatal("expected 401 error")
+	}
+	var authErr *AuthenticationError
+	if !errors.As(err, &authErr) || authErr.Reason != "STALE_SIGNATURE" || authErr.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("expected AuthenticationError with reason, got %T %v", err, err)
+	}
+	var ticketErr *AccessTicketError
+	if errors.As(err, &ticketErr) {
+		t.Fatalf("signed upgrade 401 must not be wrapped as AccessTicketError: %v", err)
+	}
+}
+
+func TestDoSignedTrustsPinnedReceiverWithoutDocumentFetch(t *testing.T) {
+	isolateTargonEnv(t)
+	var gotReceiver string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotReceiver = r.Header.Get(HeaderBittensorReceiver)
+		verifySignedHTTP(t, r, nil)
+		_, _ = w.Write([]byte(`{}`))
+	}))
+	defer srv.Close()
+	c, err := New(Config{BaseURL: srv.URL, Timeout: 5 * time.Second}, WithHotkeyURI("//Alice"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	if err := c.Gamma.DoSigned(context.Background(), http.MethodGet, "/x", nil, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	if gotReceiver != DefaultServiceHotkey {
+		t.Fatalf("receiver header: got %q want pinned %q", gotReceiver, DefaultServiceHotkey)
+	}
+	if c.Config().ServiceDocumentURL != DefaultServiceDocumentURL {
+		t.Fatalf("default doc URL: %q", c.Config().ServiceDocumentURL)
+	}
+}
+
+func TestSignedWebSocketTrustsPinnedReceiverWithoutDocumentFetch(t *testing.T) {
+	isolateTargonEnv(t)
+	var gotReceiver string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotReceiver = r.Header.Get(HeaderBittensorReceiver)
+		verifySignedHTTP(t, r, nil)
+		conn, err := websocket.Accept(w, r, nil)
+		if err != nil {
+			return
+		}
+		conn.Close(websocket.StatusNormalClosure, "")
+	}))
+	defer srv.Close()
+	c, err := New(Config{BaseURL: srv.URL, Timeout: 5 * time.Second}, WithHotkeyURI("//Alice"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	conn, err := c.Sandboxes.Terminals.Connect(ctx, "wrk-1", "term-1", ConnectTerminalOptions{Signed: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = conn.Close()
+	if gotReceiver != DefaultServiceHotkey {
+		t.Fatalf("receiver header: got %q want pinned %q", gotReceiver, DefaultServiceHotkey)
 	}
 }

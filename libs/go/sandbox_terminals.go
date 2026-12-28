@@ -92,6 +92,10 @@ func (s *SandboxTerminalsService) Connect(ctx context.Context, workloadUID, term
 		return nil, err
 	}
 	headers := http.Header{}
+	dialCtx := ctx
+	// In hotkey-only mode streamHTTP carries btauthTransport and signs the
+	// upgrade itself; otherwise a Signed upgrade is signed here explicitly.
+	streamSigns := s.sandboxes.client.hotkeyMode
 	switch {
 	case options.Signed:
 		// Experimental: btauth/1 on WebSocket upgrades is unconfirmed by the
@@ -102,17 +106,25 @@ func (s *SandboxTerminalsService) Connect(ctx context.Context, workloadUID, term
 				ConfigKey: "hotkey",
 			}
 		}
-		u, err := url.Parse(rawURL)
-		if err != nil {
-			return nil, &ValidationError{Message: "invalid websocket URL", Field: "url"}
-		}
-		nonce := s.sandboxes.client.nonces.next(s.sandboxes.client.clock().UnixNano())
-		signedHeaders, err := SignRequest(s.sandboxes.client.signer, http.MethodGet, u.RequestURI(), nil, nonce, s.sandboxes.client.cfg.Receiver)
+		receiver, err := s.sandboxes.client.Gamma.resolveSignerReceiver(ctx)
 		if err != nil {
 			return nil, err
 		}
-		for k, v := range signedHeaders {
-			headers.Set(k, v)
+		if streamSigns {
+			dialCtx = withBtauthReceiver(ctx, receiver)
+		} else {
+			u, err := url.Parse(rawURL)
+			if err != nil {
+				return nil, &ValidationError{Message: "invalid websocket URL", Field: "url"}
+			}
+			nonce := s.sandboxes.client.nonces.next(s.sandboxes.client.clock().UnixNano())
+			signedHeaders, err := SignRequest(s.sandboxes.client.signer, http.MethodGet, u.RequestURI(), nil, nonce, receiver)
+			if err != nil {
+				return nil, err
+			}
+			for k, v := range signedHeaders {
+				headers.Set(k, v)
+			}
 		}
 	case options.UseBearer && s.sandboxes.client.cfg.APIKey != "":
 		headers.Set("Authorization", "Bearer "+s.sandboxes.client.cfg.APIKey)
@@ -133,8 +145,17 @@ func (s *SandboxTerminalsService) Connect(ctx context.Context, workloadUID, term
 		if err != nil {
 			return nil, err
 		}
+		if streamSigns {
+			// Hotkey mode: btauthTransport signs the upgrade; validate/adopt
+			// the receiver from the service document.
+			receiver, err := s.sandboxes.client.Gamma.resolveSignerReceiver(ctx)
+			if err != nil {
+				return nil, err
+			}
+			dialCtx = withBtauthReceiver(ctx, receiver)
+		}
 	}
-	conn, response, err := websocket.Dial(ctx, rawURL, &websocket.DialOptions{
+	conn, response, err := websocket.Dial(dialCtx, rawURL, &websocket.DialOptions{
 		HTTPClient: s.sandboxes.client.streamHTTP,
 		HTTPHeader: headers,
 	})
@@ -143,7 +164,7 @@ func (s *SandboxTerminalsService) Connect(ctx context.Context, workloadUID, term
 			defer response.Body.Close()
 			raw, _ := io.ReadAll(response.Body)
 			if apiErr := apiErrorFromResponse(response, raw); apiErr != nil {
-				if !options.UseBearer && response.StatusCode == http.StatusUnauthorized {
+				if !options.UseBearer && !options.Signed && response.StatusCode == http.StatusUnauthorized {
 					var base *APIError
 					if errors.As(apiErr, &base) {
 						return nil, &AccessTicketError{APIError: *base}

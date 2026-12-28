@@ -154,18 +154,18 @@ func (s *GammaService) BalanceFor(ctx context.Context, hotkeySS58 string) (*Bala
 }
 
 // resolveBalance returns the balance endpoint and the receiver hotkey to sign
-// with. When Config.BalanceURL and Config.Receiver are both configured it does
-// not fetch the service document. Otherwise the document is fetched and the
-// receiver is validated against its publishers: an explicit receiver must be a
-// publisher; an unset receiver adopts the sole publisher and errors when the
-// document lists zero or multiple publishers.
+// with. A configured BalanceURL with no receiver/doc validation needed skips the
+// document and trusts the pinned Targon receiver. Otherwise the document is
+// fetched and the receiver is validated against its publishers: an explicit
+// receiver must be a publisher; an unset receiver adopts the sole publisher and
+// errors when the document lists zero or multiple publishers.
 func (s *GammaService) resolveBalance(ctx context.Context) (string, string, error) {
 	override := strings.TrimSpace(s.client.cfg.BalanceURL)
 	defaultReceiver := strings.TrimSpace(s.client.cfg.Receiver)
 	if defaultReceiver == "" {
 		defaultReceiver = DefaultServiceHotkey
 	}
-	if override != "" && s.client.receiverExplicit {
+	if override != "" && !s.client.needsReceiverValidation() {
 		return override, defaultReceiver, nil
 	}
 	doc, err := s.ServiceDocument(ctx)
@@ -191,6 +191,26 @@ func (s *GammaService) resolveBalance(ctx context.Context) (string, string, erro
 		return "", "", &ValidationError{Message: "gamma payment is missing a balance URL", Field: "payments"}
 	}
 	return balanceURL, receiver, nil
+}
+
+// resolveSignerReceiver resolves the receiver hotkey for a signed request. The
+// pinned Targon receiver is trusted without fetching the service document when
+// neither a custom receiver nor a custom service document URL is configured;
+// otherwise the document is fetched and the receiver validated against its
+// publishers (explicit receiver must be listed; unset adopts the sole
+// publisher; zero or multiple publishers error).
+func (s *GammaService) resolveSignerReceiver(ctx context.Context) (string, error) {
+	if !s.client.needsReceiverValidation() {
+		return DefaultServiceHotkey, nil
+	}
+	doc, err := s.ServiceDocument(ctx)
+	if err != nil {
+		return "", err
+	}
+	if err := doc.Validate(); err != nil {
+		return "", err
+	}
+	return s.resolveReceiver(doc)
 }
 
 func (s *GammaService) resolveReceiver(doc *ServiceDocument) (string, error) {
@@ -254,7 +274,11 @@ func (s *GammaService) DoSigned(ctx context.Context, method, path string, query 
 	if err != nil {
 		return err
 	}
-	return s.client.doSignedJSON(ctx, m, rawURL, body, out)
+	receiver, err := s.resolveSignerReceiver(ctx)
+	if err != nil {
+		return err
+	}
+	return s.client.doSignedJSON(withBtauthReceiver(ctx, receiver), m, rawURL, body, out)
 }
 
 func (s *GammaService) resolveSignedURL(path string, query url.Values) (string, error) {
