@@ -6,6 +6,10 @@ from typing import Any, Dict, Optional
 
 API_KEY_ENV = "TARGON_API_KEY"
 ORG_ENV = "TARGON_ORG"
+HOTKEY_ENV = "TARGON_HOTKEY"
+SERVICE_HOTKEY_ENV = "TARGON_SERVICE_HOTKEY"
+SERVICE_DOCUMENT_URL_ENV = "TARGON_SERVICE_DOCUMENT_URL"
+BALANCE_URL_ENV = "TARGON_BALANCE_URL"
 DEFAULT_PROFILE = "default"
 
 CONFIG_DIR = Path.home() / ".targon"
@@ -138,6 +142,29 @@ def get_api_key(profile: Optional[str] = None) -> Optional[str]:
         return env_key.strip()
 
     return _get_from_file(profile)
+
+
+def _get_env(name: str) -> Optional[str]:
+    value = os.environ.get(name)
+    if value and value.strip():
+        return value.strip()
+    return None
+
+
+def get_hotkey() -> Optional[str]:
+    return _get_env(HOTKEY_ENV)
+
+
+def get_service_hotkey() -> Optional[str]:
+    return _get_env(SERVICE_HOTKEY_ENV)
+
+
+def get_service_document_url() -> Optional[str]:
+    return _get_env(SERVICE_DOCUMENT_URL_ENV)
+
+
+def get_balance_url() -> Optional[str]:
+    return _get_env(BALANCE_URL_ENV)
 
 
 def get_profile_org(profile: Optional[str] = None) -> Optional[str]:

@@ -85,7 +85,7 @@ class APIError(TargonError):
 class TargonAPIError(APIError):
     """Structured API error preserving the backend reason code."""
 
-    __slots__ = ("workload_uid",)
+    __slots__ = ("workload_uid", "code")
 
     def __init__(
         self,
@@ -95,10 +95,12 @@ class TargonAPIError(APIError):
         workload_uid: Optional[str] = None,
         request_id: Optional[str] = None,
         cause: Optional[Exception] = None,
+        code: Optional[str] = None,
     ) -> None:
         response = {"reason": reason} if reason else None
         super().__init__(status_code, message, response, request_id, cause)
         self.workload_uid = workload_uid
+        self.code = code
         if workload_uid:
             self.details["workload_uid"] = workload_uid
 
@@ -131,6 +133,22 @@ class GatewayError(TargonAPIError):
     __slots__ = ()
 
 
+class InsufficientBalanceError(TargonAPIError):
+    """HTTP 402 from a gamma-paid service (``{"error": "insufficient_balance"}``)."""
+
+    __slots__ = ()
+
+
+class BittensorAuthError(TargonAPIError):
+    """HTTP 401 from a btauth/1 or bearer-authenticated endpoint.
+
+    The backend ``reason`` (for example ``INVALID_SIGNATURE_HEADERS``,
+    ``STALE_SIGNATURE`` or ``UNAUTHORIZED``) is preserved on the exception.
+    """
+
+    __slots__ = ()
+
+
 def api_error(
     status_code: int,
     message: str,
@@ -138,27 +156,32 @@ def api_error(
     reason: Optional[str] = None,
     workload_uid: Optional[str] = None,
     request_id: Optional[str] = None,
+    code: Optional[str] = None,
 ) -> APIError:
     """Create the most specific public exception for an API error envelope."""
-    code = reason or ""
+    reason_code = reason or ""
     exception_type = TargonAPIError
-    if status_code == 413 or code == "WORKLOAD_SANDBOX_PAYLOAD_TOO_LARGE":
+    if status_code == 402:
+        exception_type = InsufficientBalanceError
+    elif status_code == 401:
+        exception_type = BittensorAuthError
+    elif status_code == 413 or reason_code == "WORKLOAD_SANDBOX_PAYLOAD_TOO_LARGE":
         exception_type = PayloadTooLargeError
-    elif status_code == 429 or code == "WORKLOAD_SANDBOX_SESSION_LIMIT":
+    elif status_code == 429 or reason_code == "WORKLOAD_SANDBOX_SESSION_LIMIT":
         exception_type = TerminalLimitError
-    elif code.startswith("WORKLOAD_ACCESS_TICKET_"):
+    elif reason_code.startswith("WORKLOAD_ACCESS_TICKET_"):
         exception_type = AccessTicketError
     elif status_code == 502:
         exception_type = GatewayError
-    elif status_code == 503 or code in {
+    elif status_code == 503 or reason_code in {
         "WORKLOAD_SANDBOX_UNAVAILABLE",
         "WORKLOAD_SANDBOX_NO_CAPACITY",
         "WORKLOAD_SANDBOX_NO_HOST_PORTS",
     }:
         exception_type = SandboxUnavailableError
-    elif "TEMPLATE" in code or code.startswith("SANDBOX_TEMPLATE_"):
+    elif "TEMPLATE" in reason_code or reason_code.startswith("SANDBOX_TEMPLATE_"):
         exception_type = SandboxTemplateError
-    elif code in {
+    elif reason_code in {
         "WORKLOAD_SANDBOX_INVALID_STATE",
         "WORKLOAD_SANDBOX_NOT_DEPLOYED",
         "WORKLOAD_SANDBOX_NOT_RUNNING",
@@ -167,12 +190,15 @@ def api_error(
         "WORKLOAD_SANDBOX_CREATE_CONFLICT",
     }:
         exception_type = SandboxStateError
+    if exception_type is InsufficientBalanceError and code is None:
+        code = "insufficient_balance"
     return exception_type(
         status_code,
         message,
         reason=reason,
         workload_uid=workload_uid,
         request_id=request_id,
+        code=code,
     )
 
 
@@ -210,6 +236,22 @@ class HydrationError(TargonError):
 
         super().__init__(message, details)
         self.object_type = object_type
+
+
+class SignerError(TargonError):
+    """A signing hotkey could not be loaded or used."""
+
+
+class HotkeyLoadError(SignerError):
+    """A wallet/keyfile could not be read or failed its ss58 address check."""
+
+
+class UnsupportedCryptoTypeError(SignerError):
+    """The key uses a scheme this SDK does not support for btauth/1 signing."""
+
+
+class ServiceDocumentError(TargonError):
+    """A service document is malformed or unusable for gamma payments."""
 
 
 class ConfigurationError(TargonError):
@@ -339,6 +381,12 @@ __all__ = [
     "AccessTicketError",
     "PayloadTooLargeError",
     "GatewayError",
+    "InsufficientBalanceError",
+    "BittensorAuthError",
+    "SignerError",
+    "HotkeyLoadError",
+    "UnsupportedCryptoTypeError",
+    "ServiceDocumentError",
     "api_error",
     "ValidationError",
     "HydrationError",
