@@ -1,0 +1,18 @@
+{
+  "version": 1,
+  "name": "Other Publisher",
+  "description": "Valid gamma document published by a hotkey other than the Targon service hotkey.",
+  "publishers": [
+    {
+      "netuid": 4,
+      "hotkey": "5GrwvaEF5zXb26Fz9rcQpDWS57CtERHpNehXCPcNoHGKutQY"
+    }
+  ],
+  "payments": [
+    {
+      "type": "gamma",
+      "signature": "btauth/1",
+      "balance": "https://example.com/balance"
+    }
+  ]
+}

@@ -1,0 +1,131 @@
+{
+  "schema_version": 1,
+  "protocol": "btauth/1",
+  "version": "1",
+  "source": "https://www.bittensor.com/docs/guides/signed-requests (golden test vectors)",
+  "headers": {
+    "version": "X-Bittensor-Version",
+    "hotkey": "X-Bittensor-Hotkey",
+    "receiver": "X-Bittensor-Receiver",
+    "nonce": "X-Bittensor-Nonce",
+    "crypto": "X-Bittensor-Crypto",
+    "signature": "X-Bittensor-Signature"
+  },
+  "service": {
+    "document_url": "https://targon.com/bittensor/gamma.json",
+    "netuid": 4,
+    "receiver": "5ERJLYPFSqWb7pv2NF64AnGjz5dL6DmJrsQ9WjiWy7ANrsJ8",
+    "balance_url": "https://api.targon.com/tha/v3/me/balance"
+  },
+  "addresses": {
+    "alice_sr25519": "5GrwvaEF5zXb26Fz9rcQpDWS57CtERHpNehXCPcNoHGKutQY",
+    "bob_sr25519": "5FHneW46xGXgs5mUiveU4sbTyGBzmstUspZC92UhjJM694ty",
+    "alice_ed25519": "5FA9nQDVg267DEd8m1ZypXLBnvN7SFxYwV7ndqSYGiN9TTpu"
+  },
+  "keys": {
+    "alice_sr25519": {
+      "uri": "//Alice",
+      "ss58": "5GrwvaEF5zXb26Fz9rcQpDWS57CtERHpNehXCPcNoHGKutQY",
+      "public_key_hex": "d43593c715fdd31c61141abd04a99fd6822c8558854ccde39a5684e7a56da27d",
+      "seed_hex": "e5be9a5092b81bca64be81d212e7f2f9eba183bb7a90954f7b76361f6edb5c0a"
+    },
+    "bob_sr25519": {
+      "uri": "//Bob",
+      "ss58": "5FHneW46xGXgs5mUiveU4sbTyGBzmstUspZC92UhjJM694ty",
+      "public_key_hex": "8eaf04151687736326c9fea17e25fc5287613693c912909cb226aa4794f26a48",
+      "seed_hex": "398f0c28f98885e046333d4a41c19cee4c37368a9832c6502f6cfd182e2aef89"
+    },
+    "alice_ed25519": {
+      "uri": "//Alice",
+      "ss58": "5FA9nQDVg267DEd8m1ZypXLBnvN7SFxYwV7ndqSYGiN9TTpu",
+      "public_key_hex": "88dc3417d5058ec4b4503e0c12ea1a0a89be200fe98922423d4334014fa6b0ee",
+      "seed_hex": "abf8e5bdbe30c65656c0a3cbd181ff8a56294a69dfedd27982aace4a76909115"
+    }
+  },
+  "vectors": {
+    "sr25519": {
+      "scheme": "sr25519",
+      "sender_uri": "//Alice",
+      "sender_ss58": "5GrwvaEF5zXb26Fz9rcQpDWS57CtERHpNehXCPcNoHGKutQY",
+      "receiver_uri": "//Bob",
+      "receiver_ss58": "5FHneW46xGXgs5mUiveU4sbTyGBzmstUspZC92UhjJM694ty",
+      "method": "POST",
+      "target": "/generate?stream=false",
+      "body": "{\"prompt\": \"hello\"}",
+      "body_sha256": "341c57448e531310fbbe83f44cea2a5e838bd9e8a6b82b269f01d0dbbc23c3cc",
+      "nonce": "1752076800000000000",
+      "payload": "btauth/1\nsr25519\nPOST\n/generate?stream=false\n341c57448e531310fbbe83f44cea2a5e838bd9e8a6b82b269f01d0dbbc23c3cc\n1752076800000000000\n5GrwvaEF5zXb26Fz9rcQpDWS57CtERHpNehXCPcNoHGKutQY\n5FHneW46xGXgs5mUiveU4sbTyGBzmstUspZC92UhjJM694ty",
+      "reference_signatures": [
+        "0xa64a05dea66923307a3050aadd4a0385d81a6a7b54891002bc2ddadb951bd50684d03650a8d745b876b3d12a1db2192491f19cb59774488378f05fb634523f8c",
+        "0x8619e405a475087f47374ca0bf2724cd697231cb8879f99aab224f0d7c7b0e4e45505d98ed57bd6a26092624b8e35dcf9c55db8bcacf8bc65e42b6e92804e08d",
+        "0x8cc0616390c944cdaae54ef6cc7f69c93d987278d9a6446e0a14d807540b8c5ef6041cff89a71150848a036778a77fc3947748ccf9e34a7b30e7b9285d2f3889"
+      ]
+    },
+    "ed25519": {
+      "scheme": "ed25519",
+      "sender_uri": "//Alice",
+      "sender_ss58": "5FA9nQDVg267DEd8m1ZypXLBnvN7SFxYwV7ndqSYGiN9TTpu",
+      "receiver_uri": "//Bob",
+      "receiver_ss58": "5FHneW46xGXgs5mUiveU4sbTyGBzmstUspZC92UhjJM694ty",
+      "method": "POST",
+      "target": "/generate?stream=false",
+      "body": "{\"prompt\": \"hello\"}",
+      "body_sha256": "341c57448e531310fbbe83f44cea2a5e838bd9e8a6b82b269f01d0dbbc23c3cc",
+      "nonce": "1752076800000000000",
+      "payload": "btauth/1\ned25519\nPOST\n/generate?stream=false\n341c57448e531310fbbe83f44cea2a5e838bd9e8a6b82b269f01d0dbbc23c3cc\n1752076800000000000\n5FA9nQDVg267DEd8m1ZypXLBnvN7SFxYwV7ndqSYGiN9TTpu\n5FHneW46xGXgs5mUiveU4sbTyGBzmstUspZC92UhjJM694ty",
+      "signature": "0x1a6b631988bf1f7ea093ab9d5acf61f05c316d0b0e428b24b487b75a5f6ee0e1a56a26918fdf871b6cf09437e6588023a4ce423cf622621b2a7feee17612f704"
+    }
+  },
+  "mnemonic_vectors": [
+    {
+      "label": "abandon_about",
+      "mnemonic": "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about",
+      "password": "",
+      "mini_secret_hex": "4ed8d4b17698ddeaa1f1559f152f87b5d472f725ca86d341bd0276f1b61197e2",
+      "sr25519_ss58": "5EPCUjPxiHAcNooYipQFWr9NmmXJKpNG5RhcntXwbtUySrgH",
+      "ed25519_ss58": "5FM25N8HGtacre9TnWQGRK32d1kUp1Gs6Dd7YiYpSPZLjmj6"
+    },
+    {
+      "label": "abandon_about_password_test",
+      "mnemonic": "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about",
+      "password": "test",
+      "mini_secret_hex": "db50cea2755f77f19f239de52b2f314657faa516d4be57ec4f28d49aa00c64a4",
+      "sr25519_ss58": "5CPovGBg2pMUkazNY3GRF38zNz3c368EBFwZXmur9UQ4tdLf",
+      "ed25519_ss58": "5HNhGt5SPsuUZwAwfJSVeKBfAYhVmUmBLrERkzY6br2uKX3M"
+    }
+  ],
+  "invalid_ss58": [
+    {
+      "label": "empty",
+      "value": "",
+      "reason": "empty"
+    },
+    {
+      "label": "invalid_base58",
+      "value": "5GrwvaEF5zXb26Fz9rcQpDWS57CtERHpNehXCPcNoHGKutQ0",
+      "reason": "invalid_base58"
+    },
+    {
+      "label": "too_short",
+      "value": "5GrwvaEF5zXb26Fz9rcQpDWS57CtERHpNehXCPcNoHGK",
+      "reason": "invalid_length"
+    },
+    {
+      "label": "truncated_public_key",
+      "value": "5GrwvaEF5zXb26Fz9rcQpDWS57CtERHpNehXCPcNoHGKut",
+      "reason": "invalid_length"
+    },
+    {
+      "label": "invalid_checksum",
+      "value": "5GrwvaEF5zXb26Fz9rcQpDWS57CtERHpNehXCPcNoHGKutQZ",
+      "reason": "invalid_checksum"
+    },
+    {
+      "label": "wrong_prefix",
+      "value": "15oF4uVJwmo4TdGW7VfQxNLavjCXviqxT9S1MgbjMNHr6Sp5",
+      "reason": "wrong_prefix",
+      "prefix": 0,
+      "public_key_hex": "d43593c715fdd31c61141abd04a99fd6822c8558854ccde39a5684e7a56da27d"
+    }
+  ]
+}

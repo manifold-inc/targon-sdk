@@ -4,10 +4,12 @@ on:
   push:
     paths:
       - "libs/python/**"
+      - "fixtures/**"
       - ".github/workflows/ci-python.yml"
   pull_request:
     paths:
       - "libs/python/**"
+      - "fixtures/**"
       - ".github/workflows/ci-python.yml"
 
 permissions:

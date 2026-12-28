@@ -1,0 +1,30 @@
+{
+  "version": 1,
+  "name": "Relative Example",
+  "publishers": [
+    {
+      "netuid": 4,
+      "hotkey": "5ERJLYPFSqWb7pv2NF64AnGjz5dL6DmJrsQ9WjiWy7ANrsJ8"
+    }
+  ],
+  "services": [
+    {
+      "type": "openapi",
+      "endpoint": "./openapi.json"
+    },
+    {
+      "type": "http",
+      "endpoint": "../api",
+      "spec": "spec.json"
+    }
+  ],
+  "payments": [
+    {
+      "type": "gamma",
+      "signature": "btauth/1",
+      "balance": "../balance"
+    }
+  ],
+  "pricing": "pricing.json",
+  "docs": "/docs"
+}

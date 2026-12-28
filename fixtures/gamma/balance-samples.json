@@ -1,0 +1,46 @@
+{
+  "full": {
+    "hotkey": "5GrwvaEF5zXb26Fz9rcQpDWS57CtERHpNehXCPcNoHGKutQY",
+    "credited_usd": "5.00",
+    "used_usd": "1.25",
+    "remaining_usd": "3.75"
+  },
+  "zeros": {
+    "hotkey": "5GrwvaEF5zXb26Fz9rcQpDWS57CtERHpNehXCPcNoHGKutQY",
+    "credited_usd": "0.00",
+    "used_usd": "0.00",
+    "remaining_usd": "0.00"
+  },
+  "unknown_hotkey_zeros": {
+    "hotkey": "5FHneW46xGXgs5mUiveU4sbTyGBzmstUspZC92UhjJM694ty",
+    "credited_usd": "0.00",
+    "used_usd": "0.00",
+    "remaining_usd": "0.00"
+  },
+  "missing_fields": {
+    "remaining_usd": "3.75"
+  },
+  "only_hotkey": {
+    "hotkey": "5GrwvaEF5zXb26Fz9rcQpDWS57CtERHpNehXCPcNoHGKutQY"
+  },
+  "empty": {},
+  "unknown_fields": {
+    "hotkey": "5GrwvaEF5zXb26Fz9rcQpDWS57CtERHpNehXCPcNoHGKutQY",
+    "credited_usd": "5.00",
+    "used_usd": "1.25",
+    "remaining_usd": "3.75",
+    "bonus_usd": "0.50",
+    "extra": {
+      "nested": true
+    }
+  },
+  "insufficient_balance_402": {
+    "without_reason": {
+      "error": "insufficient_balance"
+    },
+    "targon": {
+      "error": "insufficient_balance",
+      "reason": "INSUFFICIENT_BALANCE"
+    }
+  }
+}

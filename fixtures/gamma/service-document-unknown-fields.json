@@ -1,0 +1,68 @@
+{
+  "version": 1,
+  "name": "Example Inference",
+  "description": "Pay-per-call inference with unknown fields and unknown service/payment types.",
+  "extra_top_level": {
+    "future": true
+  },
+  "publishers": [
+    {
+      "netuid": 4,
+      "hotkey": "5ERJLYPFSqWb7pv2NF64AnGjz5dL6DmJrsQ9WjiWy7ANrsJ8",
+      "label": "Targon"
+    },
+    {
+      "netuid": 999,
+      "hotkey": "5GrwvaEF5zXb26Fz9rcQpDWS57CtERHpNehXCPcNoHGKutQY",
+      "unknown_publisher_field": 1
+    }
+  ],
+  "services": [
+    {
+      "type": "openapi",
+      "endpoint": "https://example.com/openapi.json",
+      "title": "Example OpenAPI",
+      "unknown_service_field": true
+    },
+    {
+      "type": "grpc",
+      "endpoint": "https://example.com/grpc",
+      "proto": "example.proto"
+    },
+    {
+      "type": "http",
+      "endpoint": "https://example.com/api",
+      "spec": "https://example.com/http-openapi.json"
+    }
+  ],
+  "payments": [
+    {
+      "type": "x402",
+      "price": "0.01"
+    },
+    {
+      "type": "gamma",
+      "signature": "btauth/1",
+      "balance": "https://example.com/balance",
+      "currency": "USD",
+      "unknown_payment_field": [1, 2, 3]
+    }
+  ],
+  "pricing": "https://example.com/pricing.json",
+  "docs": "https://example.com/docs",
+  "keys": {
+    "create": {
+      "operationId": "createApiKey",
+      "extra": true
+    },
+    "list": {
+      "operationId": "listApiKeys"
+    },
+    "revoke": {
+      "operationId": "deleteApiKey"
+    }
+  },
+  "unknown": {
+    "nested": ["x", 1, null]
+  }
+}

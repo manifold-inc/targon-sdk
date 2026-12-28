@@ -4,10 +4,12 @@ on:
   push:
     paths:
       - "libs/typescript/**"
+      - "fixtures/**"
       - ".github/workflows/ci-typescript.yml"
   pull_request:
     paths:
       - "libs/typescript/**"
+      - "fixtures/**"
       - ".github/workflows/ci-typescript.yml"
 
 permissions:

@@ -1,0 +1,50 @@
+{
+  "400_invalid_query_param": {
+    "status": 400,
+    "body": {
+      "error": "Invalid query parameter provided",
+      "reason": "INVALID_QUERY_PARAM"
+    }
+  },
+  "401_missing_api_token": {
+    "status": 401,
+    "body": {
+      "error": "Missing API token",
+      "reason": "MISSING_API_TOKEN"
+    }
+  },
+  "401_invalid_signature_headers": {
+    "status": 401,
+    "body": {
+      "error": "Missing or malformed X-Bittensor signature headers",
+      "reason": "INVALID_SIGNATURE_HEADERS"
+    }
+  },
+  "401_stale_signature": {
+    "status": 401,
+    "body": {
+      "error": "Signature nonce is outside the accepted time window",
+      "reason": "STALE_SIGNATURE"
+    }
+  },
+  "401_unauthorized": {
+    "status": 401,
+    "body": {
+      "error": "Unauthorized",
+      "reason": "UNAUTHORIZED"
+    }
+  },
+  "402_insufficient_balance": {
+    "status": 402,
+    "body": {
+      "error": "insufficient_balance",
+      "reason": "INSUFFICIENT_BALANCE"
+    }
+  },
+  "402_insufficient_balance_without_reason": {
+    "status": 402,
+    "body": {
+      "error": "insufficient_balance"
+    }
+  }
+}
