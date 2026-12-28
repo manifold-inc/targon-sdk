@@ -1,3 +1,10 @@
+from targon.btauth import (
+    BittensorAuth,
+    build_payload,
+    sign_request,
+    verify_request,
+    verify_signature,
+)
 from targon.client.bare_metal import (
     DEFAULT_BARE_METAL_WAIT_TIMEOUT,
     BareMetal,
@@ -7,6 +14,18 @@ from targon.client.bare_metal import (
     BareMetalReinstallParams,
 )
 from targon.client.client import Client
+from targon.client.constants import (
+    DEFAULT_SERVICE_DOCUMENT_URL,
+    DEFAULT_SERVICE_HOTKEY,
+)
+from targon.client.gamma import (
+    GammaBalance,
+    GammaClient,
+    PaymentMethod,
+    ServiceDocument,
+    ServiceEntry,
+    ServicePublisher,
+)
 from targon.client.member import Member
 from targon.client.org import Credits, Org, Wallet
 from targon.client.sandbox import (
@@ -48,15 +67,32 @@ from targon.client.workload import (
 )
 from targon.core.exceptions import (
     AccessTicketError,
+    BittensorAuthError,
+    ConfigurationError,
     GatewayError,
+    HotkeyLoadError,
+    HydrationError,
+    InsufficientBalanceError,
     PayloadTooLargeError,
     SandboxStateError,
     SandboxTemplateError,
     SandboxUnavailableError,
+    ServiceDocumentError,
+    SignerError,
     TargonAPIError,
     TerminalLimitError,
+    UnsupportedCryptoTypeError,
+    ValidationError,
 )
 from targon.core.resources import Resources
+from targon.core.signers import (
+    HotkeySigner,
+    KeypairSigner,
+    load_keyfile,
+    load_signer,
+    load_wallet_signer,
+    resolve_signer,
+)
 from targon.version import __version__
 
 __all__ = [
@@ -111,6 +147,35 @@ __all__ = [
     "AccessTicketError",
     "PayloadTooLargeError",
     "GatewayError",
+    "InsufficientBalanceError",
+    "BittensorAuthError",
+    "ConfigurationError",
+    "ValidationError",
+    "HydrationError",
+    "SignerError",
+    "HotkeyLoadError",
+    "UnsupportedCryptoTypeError",
+    "ServiceDocumentError",
+    # btauth / gamma
+    "BittensorAuth",
+    "build_payload",
+    "sign_request",
+    "verify_request",
+    "verify_signature",
+    "GammaClient",
+    "GammaBalance",
+    "ServiceDocument",
+    "ServicePublisher",
+    "ServiceEntry",
+    "PaymentMethod",
+    "DEFAULT_SERVICE_HOTKEY",
+    "DEFAULT_SERVICE_DOCUMENT_URL",
+    "HotkeySigner",
+    "KeypairSigner",
+    "resolve_signer",
+    "load_signer",
+    "load_keyfile",
+    "load_wallet_signer",
     "Org",
     "Member",
     "Wallet",

@@ -534,15 +534,7 @@ class WorkloadClient(BaseHTTPClient):
 
     def _request_no_retry(self, method: str, path: str, **kwargs: Any):
         """Send a non-idempotent workload request without automatic retries."""
-        workload_uid = kwargs.pop("_workload_uid", None)
-        kwargs.setdefault("timeout", self.client.config.timeout)
-        kwargs.setdefault("verify", self.client.config.verify_ssl)
-        response = self.client.sandbox_no_retry_session.request(
-            method,
-            f"{self.base_url}{path}",
-            **kwargs,
-        )
-        return self._handle_response(response, workload_uid=workload_uid)
+        return self._request(method, path, retry=False, **kwargs)
 
     def get(self, workload_uid: str) -> WorkloadResponse:
         workload_uid = _validate_non_empty(workload_uid, "workload_uid")

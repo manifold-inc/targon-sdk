@@ -4,15 +4,17 @@ from typing import (
     TYPE_CHECKING,
     Any,
     Callable,
+    Dict,
     Iterator,
     Optional,
     Sequence,
     TypeVar,
     Union,
 )
-from urllib.parse import urlencode
+from urllib.parse import urlencode, urlsplit
 
-from targon.client.constants import org_path
+from targon.btauth import sign_request
+from targon.client.constants import DEFAULT_SERVICE_HOTKEY, org_path
 from targon.client.sandbox.models import (
     MAX_FILE_BYTES,
     MAX_TERMINAL_DIMENSION,
@@ -23,8 +25,14 @@ from targon.client.sandbox.models import (
     validate_path,
     validate_terminal_id,
 )
-from targon.core.exceptions import AccessTicketError, TimeoutError, ValidationError
+from targon.core.exceptions import (
+    AccessTicketError,
+    ConfigurationError,
+    TimeoutError,
+    ValidationError,
+)
 from targon.core.objects import BaseHTTPClient
+from targon.core.ss58 import is_valid_ss58
 
 if TYPE_CHECKING:
     from targon.client.client import Client
@@ -68,12 +76,9 @@ class SandboxHTTPClient(BaseHTTPClient):
         workload_uid: Optional[str] = None,
         **kwargs: Any,
     ):
-        kwargs.setdefault("timeout", self.client.config.timeout)
-        kwargs.setdefault("verify", self.client.config.verify_ssl)
-        response = self.client.sandbox_no_retry_session.request(
-            method, f"{self.base_url}{path}", **kwargs
+        return self._request(
+            method, path, retry=False, _workload_uid=workload_uid, **kwargs
         )
-        return self._handle_response(response, workload_uid=workload_uid)
 
 
 class _BoundCapability:
@@ -175,14 +180,18 @@ class SandboxTerminals(_BoundCapability):
         ticket_ttl_sec: int = 60,
         use_bearer: bool = False,
         open_timeout: float = 10,
+        signed: Optional[bool] = None,
     ) -> TerminalConnection:
+        kwargs: Dict[str, Any] = {
+            "ticket": ticket,
+            "ticket_ttl_sec": ticket_ttl_sec,
+            "use_bearer": use_bearer,
+            "open_timeout": open_timeout,
+        }
+        if signed is not None:
+            kwargs["signed"] = signed
         return self._client.sandboxes.terminals.connect(
-            self._workload_uid,
-            terminal_id,
-            ticket=ticket,
-            ticket_ttl_sec=ticket_ttl_sec,
-            use_bearer=use_bearer,
-            open_timeout=open_timeout,
+            self._workload_uid, terminal_id, **kwargs
         )
 
 
@@ -228,7 +237,15 @@ class SandboxTerminalsClient(SandboxHTTPClient):
         ticket_ttl_sec: int = 60,
         use_bearer: bool = False,
         open_timeout: float = 10,
+        signed: Optional[bool] = None,
     ) -> TerminalConnection:
+        """Open a terminal WebSocket connection.
+
+        With ``signed=True`` (or ``Client(sign_requests=True)``) the upgrade
+        request carries ``btauth/1`` headers instead of ``Authorization``.
+        Signing WebSocket upgrades is **experimental**: the backend has not
+        confirmed it accepts btauth/1 on upgrade requests.
+        """
         try:
             from websockets.sync.client import connect
         except ImportError as exc:
@@ -239,8 +256,13 @@ class SandboxTerminalsClient(SandboxHTTPClient):
 
         workload_uid = non_empty(workload_uid, "workload_uid")
         terminal_id = non_empty(terminal_id, "terminal_id")
-        headers = None
+        use_signed = (
+            self.client.config.sign_requests if signed is None else bool(signed)
+        )
+        headers: Optional[Dict[str, str]] = None
         query = ""
+        if use_signed and use_bearer:
+            raise invalid("use_bearer and signed cannot be used together", "signed")
         if use_bearer:
             if ticket is not None:
                 raise invalid("ticket and use_bearer cannot be used together", "ticket")
@@ -262,9 +284,35 @@ class SandboxTerminalsClient(SandboxHTTPClient):
                 "base_url",
                 self.base_url,
             )
+        ws_url = f"{base_url}{self._path(workload_uid, terminal_id, 'ws')}{query}"
+        if use_signed:
+            signer = self.client.config.signer
+            if signer is None:
+                raise ConfigurationError(
+                    "A signing hotkey is required to sign WebSocket upgrades.",
+                    config_key="signer",
+                )
+            receiver = self.client.config.service_hotkey or DEFAULT_SERVICE_HOTKEY
+            if not is_valid_ss58(receiver):
+                raise ConfigurationError(
+                    f"receiver {receiver!r} is not a valid Bittensor ss58 address",
+                    config_key="service_hotkey",
+                )
+            parts = urlsplit(ws_url)
+            target = parts.path or "/"
+            if parts.query:
+                target = f"{target}?{parts.query}"
+            auth_headers = sign_request(
+                signer,
+                method="GET",
+                path=target,
+                body=b"",
+                receiver_ss58=receiver,
+            )
+            headers = {**(headers or {}), **auth_headers}
         try:
             connection = connect(
-                f"{base_url}{self._path(workload_uid, terminal_id, 'ws')}{query}",
+                ws_url,
                 additional_headers=headers,
                 open_timeout=open_timeout,
             )

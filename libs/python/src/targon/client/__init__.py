@@ -7,6 +7,14 @@ from targon.client.bare_metal import (
     BareMetalReinstallParams,
 )
 from targon.client.client import Client
+from targon.client.gamma import (
+    GammaBalance,
+    GammaClient,
+    PaymentMethod,
+    ServiceDocument,
+    ServiceEntry,
+    ServicePublisher,
+)
 from targon.client.inventory import (
     Inventory,
     InventoryClient,
@@ -100,6 +108,13 @@ from targon.client.workload import (
 
 __all__ = [
     "Client",
+    # gamma
+    "GammaClient",
+    "GammaBalance",
+    "ServiceDocument",
+    "ServicePublisher",
+    "ServiceEntry",
+    "PaymentMethod",
     # sandbox
     "Sandbox",
     "SandboxesClient",
