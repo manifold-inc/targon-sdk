@@ -376,6 +376,25 @@ class GammaClient(BaseHTTPClient):
             return url
         return f"{self.base_url}/{url.lstrip('/')}"
 
+    def _document_for(
+        self, url: Optional[str] = None, *, refresh: bool = False
+    ) -> ServiceDocument:
+        """Load and cache the service document without validating a receiver."""
+        document_url = self._absolute_url(
+            url or self.client.config.service_document_url
+        )
+        validate_service_url(document_url, field_name="service_document_url")
+        if (
+            not refresh
+            and self._document is not None
+            and self._document_url == document_url
+        ):
+            return self._document
+        document = self._fetch_document(document_url)
+        self._document = document
+        self._document_url = document_url
+        return document
+
     def service_document(
         self,
         url: Optional[str] = None,
@@ -393,20 +412,7 @@ class GammaClient(BaseHTTPClient):
         A URL document is not bound to a hotkey by itself; on-chain
         verification of the published URL stays in ``btcli``.
         """
-        document_url = self._absolute_url(
-            url or self.client.config.service_document_url
-        )
-        validate_service_url(document_url, field_name="service_document_url")
-        if (
-            not refresh
-            and self._document is not None
-            and self._document_url == document_url
-        ):
-            document = self._document
-        else:
-            document = self._fetch_document(document_url)
-            self._document = document
-            self._document_url = document_url
+        document = self._document_for(url, refresh=refresh)
         if hotkey is not None:
             document.require_publisher(hotkey, netuid=netuid)
         document.require_publisher(self.service_hotkey, netuid=netuid)
@@ -473,7 +479,7 @@ class GammaClient(BaseHTTPClient):
             or (explicit is not None and receiver != DEFAULT_SERVICE_HOTKEY)
         )
         if needs_document:
-            document = self.service_document()
+            document = self._document_for()
             document.require_publisher(receiver, netuid=netuid)
         return receiver
 
@@ -542,7 +548,7 @@ class GammaClient(BaseHTTPClient):
         document: Optional[ServiceDocument] = None
         url = balance_url or config.balance_url
         if url is None:
-            document = self.service_document()
+            document = self._document_for()
             url = document.balance_url
         if not url:
             raise ServiceDocumentError("service document has no gamma balance URL")
@@ -566,9 +572,7 @@ class GammaClient(BaseHTTPClient):
                     f"hotkey ({signer.ss58_address})",
                     config_key="hotkey",
                 )
-            receiver = self.signing_receiver(
-                service_hotkey, require_document=document is None
-            )
+            receiver = self.signing_receiver(service_hotkey)
 
         data = self._request(
             "GET",

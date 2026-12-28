@@ -395,6 +395,42 @@ def test_receiver_rule_custom_service_document_requires_matching_publisher():
         configured.close()
 
 
+def test_per_call_receiver_override_validates_against_custom_document():
+    other_doc = load_fixture("service-document-other-publisher.json")
+    samples = load_fixture("balance-samples.json")
+    client = _client(
+        sign_requests=True,
+        service_document_url="https://example.test/gamma.json",
+    )
+    try:
+        client.signed_session.request = Mock(return_value=RawResponse(200, other_doc))
+        headers = client.signed_headers("GET", "/x", receiver_ss58=ALICE)
+        assert headers["X-Bittensor-Receiver"] == ALICE
+        assert client.signed_session.request.call_count == 1
+
+        client.signed_session.send = Mock(return_value=RawResponse(200, {"ok": True}))
+        client.request_signed("GET", "/x", receiver_ss58=ALICE)
+        prepared = client.signed_session.send.call_args.args[0]
+        assert prepared.headers["X-Bittensor-Receiver"] == ALICE
+        assert client.signed_session.request.call_count == 1
+
+        client.signed_session.send = Mock()
+        with pytest.raises(ServiceDocumentError):
+            client.request_signed("GET", "/x")
+        client.signed_session.send.assert_not_called()
+
+        client.signed_session.send = Mock(
+            return_value=RawResponse(200, samples["full"])
+        )
+        balance = client.gamma.balance(service_hotkey=ALICE)
+        assert balance.credited_usd == Decimal("5.00")
+        prepared = client.signed_session.send.call_args.args[0]
+        assert prepared.headers["X-Bittensor-Receiver"] == ALICE
+        assert client.signed_session.request.call_count == 1
+    finally:
+        client.close()
+
+
 def test_receiver_rule_default_config_trusts_pinned_receiver_without_fetch():
     client = _client(sign_requests=True)
     try:
@@ -594,12 +630,12 @@ def test_balance_signed_uses_absolute_url_without_api_prefix():
         balance_url="https://pay.example.test/custom/balance?currency=USD",
     )
     try:
-        _with_document(client)
+        client.signed_session.request = Mock()
         client.signed_session.send = Mock(
             return_value=RawResponse(200, samples["full"])
         )
         client.gamma.balance()
-        assert client.signed_session.request.call_count == 1
+        client.signed_session.request.assert_not_called()
         prepared = client.signed_session.send.call_args.args[0]
         assert (
             prepared.url
