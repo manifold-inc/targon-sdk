@@ -576,10 +576,191 @@ async fn gamma_balance_human_mode_shows_remaining_usd() {
     assert!(stdout.contains("$3.75"), "{stdout}");
     assert!(stdout.contains(ALICE_SR), "{stdout}");
 
+    // Missing optional USD fields are omitted, not printed as empty values.
+    Mock::given(method("GET"))
+        .and(path("/partial"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_json(json!({"hotkey": ALICE_SR, "remaining_usd": "3.75"})),
+        )
+        .mount(&server)
+        .await;
+    let partial_url = format!("{}/partial", server.uri());
+    let output = run(
+        &home,
+        &[
+            "gamma",
+            "balance",
+            "--balance-url",
+            &partial_url,
+            "--hotkey",
+            ALICE_SR,
+        ],
+    );
+    assert_exit(&output, 0);
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains("remaining"), "{stdout}");
+    assert!(stdout.contains("$3.75"), "{stdout}");
+    assert!(!stdout.contains("credited"), "{stdout}");
+    assert!(!stdout.contains("used"), "{stdout}");
+
     // Without --hotkey and without a login there is nothing to query.
     let output = run(&home, &["gamma", "balance", "--balance-url", &balance_url]);
     assert_exit(&output, 2);
     assert!(String::from_utf8_lossy(&output.stderr).contains("no hotkey"));
+}
+
+#[tokio::test]
+async fn gamma_balance_other_hotkey_is_public_even_when_logged_in() {
+    let server = MockServer::start().await;
+    let sample = fixture("balance-samples.json")["full"].clone();
+    Mock::given(method("GET"))
+        .and(path("/balance"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(sample))
+        .mount(&server)
+        .await;
+
+    let home = TempDir::new().unwrap();
+    write_config(&home, &hotkey_profile_config(None, None));
+    write_alice_credential(&home, SERVICE_HOTKEY);
+    let balance_url = format!("{}/balance", server.uri());
+
+    // Signed in as Alice, querying Bob's balance: a signed request must use
+    // the signer as the hotkey, so Bob's public balance goes out unsigned.
+    let output = run(
+        &home,
+        &[
+            "gamma",
+            "balance",
+            "--balance-url",
+            &balance_url,
+            "--hotkey",
+            BOB_SR,
+            "--json",
+        ],
+    );
+    assert_exit(&output, 0);
+    assert_eq!(json_stdout(&output)["remaining_usd"], "3.75");
+
+    // Querying the signed-in hotkey itself is signed with the resolved receiver.
+    let output = run(
+        &home,
+        &[
+            "gamma",
+            "balance",
+            "--balance-url",
+            &balance_url,
+            "--hotkey",
+            ALICE_SR,
+            "--json",
+        ],
+    );
+    assert_exit(&output, 0);
+
+    let requests = server.received_requests().await.unwrap();
+    assert_eq!(requests.len(), 2);
+    let other = &requests[0];
+    assert_eq!(other.url.query(), Some(format!("hotkey={BOB_SR}").as_str()));
+    assert!(other.headers.get("authorization").is_none());
+    assert!(other.headers.get("x-bittensor-signature").is_none());
+    assert!(other.headers.get("x-bittensor-hotkey").is_none());
+    let own = &requests[1];
+    assert_eq!(own.url.query(), Some(format!("hotkey={ALICE_SR}").as_str()));
+    verify_signed_request(own, Scheme::Sr25519, ALICE_SR, SERVICE_HOTKEY);
+}
+
+#[tokio::test]
+async fn gamma_rejects_insecure_document_balance_url_and_malformed_publisher() {
+    let server = MockServer::start().await;
+    let mut insecure = publisher_document(SERVICE_HOTKEY);
+    insecure["payments"][0]["balance"] = json!("http://example.com/balance");
+    Mock::given(method("GET"))
+        .and(path("/insecure.json"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(insecure))
+        .mount(&server)
+        .await;
+    let mut bad_publisher = publisher_document(SERVICE_HOTKEY);
+    bad_publisher["publishers"] = json!([{"netuid": 4, "hotkey": "not-an-address"}]);
+    Mock::given(method("GET"))
+        .and(path("/bad-publisher.json"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(bad_publisher))
+        .mount(&server)
+        .await;
+    let insecure_url = format!("{}/insecure.json", server.uri());
+    let bad_publisher_url = format!("{}/bad-publisher.json", server.uri());
+
+    // A document naming a plain-http balance URL is rejected before any
+    // balance request could be made.
+    let home = TempDir::new().unwrap();
+    let output = run(
+        &home,
+        &[
+            "gamma",
+            "balance",
+            "--service-url",
+            &insecure_url,
+            "--hotkey",
+            ALICE_SR,
+            "--json",
+        ],
+    );
+    assert_exit(&output, 2);
+    assert!(json_stderr(&output)["error"]
+        .as_str()
+        .unwrap()
+        .contains("https"));
+    let output = run(
+        &home,
+        &["gamma", "service", "--url", &insecure_url, "--json"],
+    );
+    assert_exit(&output, 2);
+    assert!(json_stderr(&output)["error"]
+        .as_str()
+        .unwrap()
+        .contains("https"));
+
+    // A malformed sole publisher is not adopted as the receiver.
+    let home = TempDir::new().unwrap();
+    write_config(
+        &home,
+        &hotkey_profile_config(Some(&bad_publisher_url), None),
+    );
+    write_alice_credential(&home, SERVICE_HOTKEY);
+    let output = run(&home, &["gamma", "sign", "--target", "/x", "--json"]);
+    assert_exit(&output, 2);
+    let stderr = json_stderr(&output);
+    assert!(
+        stderr["error"]
+            .as_str()
+            .unwrap()
+            .contains("not a valid ss58"),
+        "{stderr}"
+    );
+
+    let home = TempDir::new().unwrap();
+    let output = run(
+        &home,
+        &[
+            "auth",
+            "login",
+            "--hotkey",
+            "//Alice",
+            "--service-url",
+            &bad_publisher_url,
+            "--yes",
+        ],
+    );
+    assert_exit(&output, 2);
+    assert!(String::from_utf8_lossy(&output.stderr).contains("not a valid ss58"));
+
+    // Only the document fetches were made; no balance or other requests.
+    let requests = server.received_requests().await.unwrap();
+    assert!(
+        requests
+            .iter()
+            .all(|request| request.url.path().ends_with(".json")),
+        "{requests:?}"
+    );
 }
 
 #[tokio::test]

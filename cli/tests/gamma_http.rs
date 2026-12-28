@@ -889,3 +889,80 @@ fn service_fetch_rejects_plain_http_non_loopback() {
         validate_document_url(url).unwrap_or_else(|e| panic!("{url}: {e}"));
     }
 }
+
+#[test]
+fn service_document_rejects_insecure_balance_url_and_bad_publisher() {
+    // A document served over https must not name a plain-http balance URL.
+    let mut doc: ServiceDocument =
+        serde_json::from_str(&fixture_text("service-document.json")).unwrap();
+    doc.payments
+        .iter_mut()
+        .find(|payment| payment.kind == "gamma")
+        .unwrap()
+        .balance = Some("http://example.com/balance".to_string());
+
+    assert_eq!(
+        doc.gamma_payment().unwrap_err(),
+        ServiceError::InvalidBalanceUrl("http://example.com/balance".to_string())
+    );
+    let mut resolved = doc.clone();
+    assert_eq!(
+        resolved
+            .resolve_urls("https://example.com/services/gamma.json")
+            .unwrap_err(),
+        ServiceError::InvalidBalanceUrl("http://example.com/balance".to_string())
+    );
+
+    // Relative balance URLs resolve against the document URL and are checked
+    // after resolution: https base resolves to https, loopback http stays valid.
+    let mut relative: ServiceDocument =
+        serde_json::from_str(&fixture_text("service-document-relative-urls.json")).unwrap();
+    relative
+        .resolve_urls("https://example.com/services/gamma.json")
+        .unwrap();
+    assert_eq!(
+        relative.gamma_payment().unwrap().balance_url,
+        "https://example.com/balance"
+    );
+
+    // A sole publisher with a malformed hotkey is rejected by resolve_receiver
+    // (not adopted) just as gamma_payment rejects it.
+    let mut bad_publisher: ServiceDocument =
+        serde_json::from_str(&fixture_text("service-document.json")).unwrap();
+    bad_publisher.publishers = vec![targon_cli::client::types::Publisher {
+        netuid: Some(4),
+        hotkey: "not-an-address".to_string(),
+        extra: Default::default(),
+    }];
+    assert_eq!(
+        bad_publisher.resolve_receiver(None).unwrap_err(),
+        ServiceError::InvalidPublisher("not-an-address".to_string())
+    );
+    assert_eq!(
+        bad_publisher.gamma_payment().unwrap_err(),
+        ServiceError::InvalidPublisher("not-an-address".to_string())
+    );
+    // AmbiguousReceiver surfaces the candidate hotkeys in its message.
+    let mut several: ServiceDocument =
+        serde_json::from_str(&fixture_text("service-document.json")).unwrap();
+    several.publishers = vec![
+        targon_cli::client::types::Publisher {
+            netuid: Some(4),
+            hotkey: "5GrwvaEF5zXb26Fz9rcQpDWS57CtERHpNehXCPcNoHGKutQY".to_string(),
+            extra: Default::default(),
+        },
+        targon_cli::client::types::Publisher {
+            netuid: Some(4),
+            hotkey: "5FHneW46xGXgs5mUiveU4sbTyGBzmstUspZC92UhjJM694ty".to_string(),
+            extra: Default::default(),
+        },
+    ];
+    let err = several.resolve_receiver(None).unwrap_err();
+    assert!(matches!(
+        &err,
+        ServiceError::AmbiguousReceiver(list)
+            if list.contains("5GrwvaEF") && list.contains("5FHneW46")
+    ));
+    assert!(err.to_string().contains("5GrwvaEF"), "{err}");
+    assert!(err.to_string().contains("5FHneW46"), "{err}");
+}

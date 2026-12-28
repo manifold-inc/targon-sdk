@@ -2,11 +2,13 @@
 //! how payment for them works. Unknown fields and unknown service/payment types
 //! are preserved so newer documents remain readable.
 
+use reqwest::Url;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::auth::hotkey::DEFAULT_SERVICE_HOTKEY;
 use crate::auth::validate_address;
+use crate::client::error::{ClientError, Result};
 
 pub const MAX_SERVICE_DOCUMENT_BYTES: usize = 8 * 1024 * 1024;
 const BTAUTH_SIGNATURE: &str = "btauth/1";
@@ -83,6 +85,8 @@ pub enum ServiceError {
     MissingBtauthSignature(Option<String>),
     #[error("the gamma payment has no balance URL")]
     MissingBalanceUrl,
+    #[error("balance URL must be https (http is only allowed on loopback): {0}")]
+    InvalidBalanceUrl(String),
     #[error("the service document lists no publishers")]
     MissingPublishers,
     #[error("publisher hotkey '{0}' is not a valid ss58 address")]
@@ -91,7 +95,7 @@ pub enum ServiceError {
     InvalidReceiver(String),
     #[error("receiver hotkey '{0}' is not listed in the service document's publishers")]
     ReceiverNotListed(String),
-    #[error("cannot choose a receiver hotkey: the service document lists several publishers; pass --receiver or configure a service hotkey")]
+    #[error("cannot choose a receiver hotkey: the service document lists several publishers ({0}); pass --receiver or configure a service hotkey")]
     AmbiguousReceiver(String),
     #[error("invalid url: {0}")]
     InvalidUrl(String),
@@ -130,10 +134,9 @@ impl ServiceDocument {
         if self.publishers.is_empty() {
             return Err(ServiceError::MissingPublishers);
         }
-        for publisher in &self.publishers {
-            validate_address(&publisher.hotkey)
-                .map_err(|_| ServiceError::InvalidPublisher(publisher.hotkey.clone()))?;
-        }
+        self.validate_publishers()?;
+        validate_document_url(&balance_url)
+            .map_err(|_| ServiceError::InvalidBalanceUrl(balance_url.clone()))?;
 
         Ok(GammaPayment {
             balance_url,
@@ -155,13 +158,13 @@ impl ServiceDocument {
             return Ok(receiver);
         }
 
+        self.validate_publishers()?;
         let mut unique: Vec<&str> = Vec::new();
         for publisher in &self.publishers {
             let hotkey = publisher.hotkey.trim();
-            if hotkey.is_empty() || unique.contains(&hotkey) {
-                continue;
+            if !unique.contains(&hotkey) {
+                unique.push(hotkey);
             }
-            unique.push(hotkey);
         }
         match unique.as_slice() {
             [only] => Ok((*only).to_string()),
@@ -197,9 +200,42 @@ impl ServiceDocument {
         }
         for payment in &mut self.payments {
             resolve(&mut payment.balance)?;
+            if let Some(balance) = &payment.balance {
+                validate_document_url(balance)
+                    .map_err(|_| ServiceError::InvalidBalanceUrl(balance.clone()))?;
+            }
         }
         resolve(&mut self.pricing)?;
         resolve(&mut self.docs)?;
         Ok(())
     }
+
+    fn validate_publishers(&self) -> Result<(), ServiceError> {
+        for publisher in &self.publishers {
+            validate_address(&publisher.hotkey)
+                .map_err(|_| ServiceError::InvalidPublisher(publisher.hotkey.clone()))?;
+        }
+        Ok(())
+    }
+}
+
+/// URLs the CLI fetches or signs requests to must come over TLS; plain HTTP is
+/// only accepted on the loopback interface (the mock server used by tests and
+/// local development).
+pub fn validate_document_url(url: &str) -> Result<Url> {
+    let parsed = Url::parse(url).map_err(|e| ClientError::InvalidConfig(format!("{url}: {e}")))?;
+    match parsed.scheme() {
+        "https" => Ok(parsed),
+        "http" if is_loopback(&parsed) => Ok(parsed),
+        scheme => Err(ClientError::InvalidConfig(format!(
+            "{url}: url must be https (http is only allowed on loopback); got {scheme}"
+        ))),
+    }
+}
+
+fn is_loopback(url: &Url) -> bool {
+    matches!(
+        url.host_str(),
+        Some("localhost" | "127.0.0.1" | "::1" | "[::1]")
+    )
 }

@@ -84,8 +84,10 @@ no other receiver is configured. Whenever a service document is fetched, or a
 service-document URL (`--service-url`, `TARGON_SERVICE_URL`, or the profile's
 `service_url`) or a different receiver is configured, the receiver is validated
 against that document's `publishers` — a configured receiver must be listed,
-an unset receiver adopts the document's sole publisher, and a mismatch is an
-error. An explicit `--service-url` also stores the URL on the profile.
+an unset receiver adopts the document's sole publisher, a multi-publisher
+document uses the pinned default when it is listed (otherwise the command
+errors and lists the candidates), and a mismatch is an error. An explicit
+`--service-url` also stores the URL on the profile.
 
 ### Wallets
 
@@ -141,9 +143,11 @@ targon gamma sign --method POST --target '/generate?stream=false' \
   URL is configured. Existing query parameters on the balance URL are preserved
   and `hotkey=<ss58>` is appended. Without a hotkey login the request is
   unauthenticated; with one it is signed with the resolved receiver and sends
-  no `Authorization` header. Every USD field (`credited_usd`, `used_usd`,
-  `remaining_usd`) is optional and only printed when present; unknown fields
-  pass through `--json`.
+  no `Authorization` header, except that `--hotkey <other>` while signed in as
+  a different hotkey queries that hotkey's public balance unsigned (a signed
+  request must use the signer as the hotkey). Every USD field (`credited_usd`,
+  `used_usd`, `remaining_usd`) is optional and only printed when present;
+  unknown fields pass through `--json`.
 - `targon gamma service` fetches the document over HTTPS (plain HTTP is only
   allowed on loopback for local mock servers), resolves relative URLs against
   the document URL, validates the gamma payment (`"signature": "btauth/1"`,
@@ -154,10 +158,18 @@ targon gamma sign --method POST --target '/generate?stream=false' \
   `X-Bittensor-*` headers. It signs locally with the pinned default receiver
   when no service-document URL or other receiver is configured; otherwise it
   fetches the configured (or default) service document and validates the
-  receiver against `publishers` first. `--body` accepts literal text, `@FILE`
-  or `@-` (stdin); `--nonce <UNIX_NANOS>` pins the nonce; `--json` prints
+  receiver against `publishers` first. To reproduce the golden vectors from
+  `../fixtures/gamma/btauth-v1.json` offline, point `TARGON_SERVICE_URL` at a
+  local document whose `publishers` lists the vector's receiver hotkey (the
+  golden vectors use `//Bob`, `5FHneW46xGXgs5mUiveU4sbTyGBzmstUspZC92UhjJM694ty`,
+  so start from `../fixtures/gamma/service-document.json` and set that
+  publisher; plain HTTP is accepted on loopback, as used by tests). `--body`
+  accepts literal text, `@FILE` or `@-` (stdin);
+  `--nonce <UNIX_NANOS>` pins the nonce; `--json` prints
   `{method, target, body_sha256, scheme, nonce, sender, receiver, payload,
-  signature, headers}`.
+  signature, headers}`. `../fixtures/gamma/service-document-other-publisher.json`
+  lists `//Alice` (`5GrwvaEF…KutQY`) as its publisher for custom-receiver
+  examples.
 
 ### Signed requests
 
@@ -224,7 +236,7 @@ btcli wallet new-hotkey -H <HOTKEY_NAME>
 btcli gamma mint --netuid 4 --hotkey <HOTKEY_NAME> --amount-tao 10
 
 # Or deposit existing gamma from your coldkey's SN4 balance into the deposit
-btcli gamma deposit --netuid 4 --hotkey <HOTKEY_NAME> --amount-gamma 5
+btcli gamma deposit --netuid 4 --hotkey <HOTKEY_NAME> --all
 
 # Spend gamma at Targon's SN4 service hotkey. The first spend creates the
 # hotkey's Targon account and credits it $1 per gamma; later spends add to it.

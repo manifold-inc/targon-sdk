@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use clap::Subcommand;
 
 use crate::auth::{self, HotkeySecret, Scheme, StoredCredential};
-use crate::client::{Client, DEFAULT_BASE_URL};
+use crate::client::DEFAULT_BASE_URL;
 use crate::config::{self, default, Config};
 use crate::error::{CliError, Result};
 use crate::output::{prompt, style};
@@ -414,62 +414,7 @@ async fn resolve_receiver(
     service_url: Option<&str>,
     profile: &str,
 ) -> Result<String> {
-    let stored = Config::load()
-        .ok()
-        .and_then(|config| config.profile(profile).ok().cloned());
-    let non_empty = |value: Option<&str>| {
-        value
-            .map(str::trim)
-            .filter(|value| !value.is_empty())
-            .map(str::to_string)
-    };
-
-    let configured = non_empty(flag)
-        .or_else(|| {
-            std::env::var(default::SERVICE_HOTKEY_ENV)
-                .ok()
-                .filter(|value| !value.is_empty())
-        })
-        .or_else(|| {
-            stored
-                .as_ref()
-                .and_then(|profile| profile.service_hotkey.clone())
-        });
-    let configured = configured
-        .map(|receiver| {
-            auth::validate_address(&receiver).map_err(|e| CliError::Config(e.to_string()))
-        })
-        .transpose()?;
-
-    let document_url = non_empty(service_url)
-        .or_else(|| {
-            std::env::var(default::SERVICE_URL_ENV)
-                .ok()
-                .filter(|value| !value.is_empty())
-        })
-        .or_else(|| {
-            stored
-                .as_ref()
-                .and_then(|profile| profile.service_url.clone())
-        });
-
-    let pinned = crate::auth::hotkey::DEFAULT_SERVICE_HOTKEY;
-    let trusts_pinned = document_url.is_none()
-        && configured
-            .as_deref()
-            .is_none_or(|receiver| receiver == pinned);
-    if trusts_pinned {
-        return Ok(pinned.to_string());
-    }
-
-    let url =
-        document_url.unwrap_or_else(|| crate::client::DEFAULT_SERVICE_DOCUMENT_URL.to_string());
-    crate::client::api::service::validate_document_url(&url)
-        .map_err(|e| CliError::Config(e.to_string()))?;
-    let document = Client::builder().build()?.service().fetch(&url).await?;
-    document
-        .resolve_receiver(configured.as_deref())
-        .map_err(|e| CliError::Config(e.to_string()))
+    crate::commands::gamma::resolve_receiver(profile, flag, service_url).await
 }
 
 fn logout(profile: &str) -> Result<()> {

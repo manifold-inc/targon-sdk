@@ -1,8 +1,8 @@
-use reqwest::Url;
-
 use crate::client::error::{ClientError, Result};
 use crate::client::http::HttpClient;
 use crate::client::types::{ServiceDocument, MAX_SERVICE_DOCUMENT_BYTES};
+
+pub use crate::client::types::service::validate_document_url;
 
 #[derive(Debug, Clone)]
 pub struct ServiceApi {
@@ -29,24 +29,4 @@ impl ServiceApi {
             .map_err(|e| ClientError::InvalidConfig(e.to_string()))?;
         Ok(document)
     }
-}
-
-/// Service documents must come over TLS; plain HTTP is only accepted on the
-/// loopback interface (the mock server used by tests and local development).
-pub fn validate_document_url(url: &str) -> Result<Url> {
-    let parsed = Url::parse(url).map_err(|e| ClientError::InvalidConfig(format!("{url}: {e}")))?;
-    match parsed.scheme() {
-        "https" => Ok(parsed),
-        "http" if is_loopback(&parsed) => Ok(parsed),
-        scheme => Err(ClientError::InvalidConfig(format!(
-            "{url}: service document url must be https (http is only allowed for localhost); got {scheme}"
-        ))),
-    }
-}
-
-fn is_loopback(url: &Url) -> bool {
-    matches!(
-        url.host_str(),
-        Some("localhost" | "127.0.0.1" | "::1" | "[::1]")
-    )
 }

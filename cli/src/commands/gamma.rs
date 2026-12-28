@@ -150,8 +150,10 @@ async fn balance_cmd(
         }
     };
 
+    // A signed request must use the signer as the hotkey; querying another
+    // hotkey's balance is a public GET and goes out unsigned.
     let client = match ctx.client.auth() {
-        Some(Auth::Hotkey(signer)) => Client::builder()
+        Some(Auth::Hotkey(signer)) if signer.ss58() == hotkey => Client::builder()
             .auth(Some(Auth::Hotkey(Arc::new(
                 signer.with_receiver(receiver.clone()),
             ))))
@@ -345,18 +347,8 @@ fn unauthenticated_client() -> Result<Client> {
 }
 
 fn validate_url(raw: &str) -> Result<Url> {
-    let url = Url::parse(raw).map_err(|e| CliError::Config(format!("invalid url '{raw}': {e}")))?;
-    let loopback = matches!(
-        url.host_str(),
-        Some("localhost" | "127.0.0.1" | "::1" | "[::1]")
-    );
-    match url.scheme() {
-        "https" => Ok(url),
-        "http" if loopback => Ok(url),
-        _ => Err(CliError::Config(format!(
-            "url must use https (http is only allowed for loopback): {raw}"
-        ))),
-    }
+    crate::client::api::service::validate_document_url(raw)
+        .map_err(|e| CliError::Config(e.to_string()))
 }
 
 fn service_document_url(profile: &str, flag: Option<&str>) -> Result<String> {
@@ -390,7 +382,7 @@ fn configured_service_document_url(profile: &str, flag: Option<&str>) -> Result<
 /// `service_hotkey`) is validated against the document's `publishers`, from the
 /// configured document URL or the default Targon service document, and a
 /// mismatch is an error.
-async fn resolve_receiver(
+pub(crate) async fn resolve_receiver(
     profile: &str,
     receiver_flag: Option<&str>,
     service_url_flag: Option<&str>,
