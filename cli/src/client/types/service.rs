@@ -199,6 +199,11 @@ impl ServiceDocument {
             resolve(&mut service.spec)?;
         }
         for payment in &mut self.payments {
+            // Unknown payment types are preserved and ignored; only the gamma
+            // payment's balance URL is resolved and checked.
+            if payment.kind != "gamma" {
+                continue;
+            }
             resolve(&mut payment.balance)?;
             if let Some(balance) = &payment.balance {
                 validate_document_url(balance)

@@ -966,3 +966,27 @@ fn service_document_rejects_insecure_balance_url_and_bad_publisher() {
     assert!(err.to_string().contains("5GrwvaEF"), "{err}");
     assert!(err.to_string().contains("5FHneW46"), "{err}");
 }
+
+#[test]
+fn unknown_payment_types_keep_their_balance_without_url_validation() {
+    let mut doc: ServiceDocument =
+        serde_json::from_str(&fixture_text("service-document.json")).unwrap();
+    doc.payments.push(targon_cli::client::types::Payment {
+        kind: "x402".to_string(),
+        signature: None,
+        balance: Some("http://example.com/x".to_string()),
+        extra: Default::default(),
+    });
+    doc.resolve_urls("https://example.com/services/gamma.json")
+        .unwrap();
+    let unknown = doc
+        .payments
+        .iter()
+        .find(|payment| payment.kind == "x402")
+        .unwrap();
+    assert_eq!(unknown.balance.as_deref(), Some("http://example.com/x"));
+    assert_eq!(
+        doc.gamma_payment().unwrap().balance_url,
+        "https://api.targon.com/tha/v3/me/balance"
+    );
+}
