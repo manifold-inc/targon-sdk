@@ -65,3 +65,28 @@ fn checksum(data: &[u8]) -> [u8; 64] {
     hasher.update(data);
     hasher.finalize().into()
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn roundtrips_public_key() {
+        let key = [7u8; KEY_LEN];
+        let encoded = encode(&key);
+        assert_eq!(decode(&encoded).unwrap(), key);
+    }
+
+    #[test]
+    fn rejects_malformed_addresses() {
+        assert!(decode("").is_err());
+        assert!(decode("0OIl").is_err());
+        assert!(decode("5GrwvaEF").is_err());
+        assert!(decode(&bs58::encode([0u8; 35]).into_string()).is_err());
+
+        let mut raw = bs58::decode(encode(&[3u8; KEY_LEN])).into_vec().unwrap();
+        let last = raw.len() - 1;
+        raw[last] ^= 0x01;
+        assert!(decode(&bs58::encode(raw).into_string()).is_err());
+    }
+}

@@ -6,7 +6,7 @@ use std::os::unix::fs::PermissionsExt;
 
 use serde::{Deserialize, Serialize};
 
-use crate::auth::{self, HotkeySecret, StoredCredential};
+use crate::auth::{self, HotkeySecret, Scheme, StoredCredential};
 use crate::client::DEFAULT_BASE_URL;
 use crate::config::default;
 use crate::error::{CliError, Result};
@@ -18,6 +18,8 @@ pub struct Profile {
     pub org: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub service_hotkey: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub service_url: Option<String>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub projects: BTreeMap<String, String>,
 }
@@ -28,6 +30,7 @@ impl Profile {
             base_url: base_url.unwrap_or(DEFAULT_BASE_URL).to_string(),
             org: None,
             service_hotkey: None,
+            service_url: None,
             projects: BTreeMap::new(),
         }
     }
@@ -253,6 +256,7 @@ pub fn resolve(base_url_override: Option<&str>, org_override: Option<&str>) -> R
         // A hotkey's personal org has the hotkey address as its slug, and that
         // is where gamma is credited, so it is the default for hotkey
         // credentials. Slugs are matched without regard to case.
+        // Pending backend confirmation: this default org is not yet confirmed.
         if let Some(StoredCredential::Hotkey { hotkey, .. }) = &credential {
             org = Some(hotkey.clone());
         }
@@ -323,6 +327,18 @@ pub fn set_service_hotkey(
     config.profile(&profile_name)?;
     if let Some(profile) = config.profiles.get_mut(&profile_name) {
         profile.service_hotkey = receiver;
+    }
+    config.save()?;
+    Ok(profile_name)
+}
+
+/// Persist (or clear) the gamma service document URL for a profile.
+pub fn set_service_url(profile_override: Option<&str>, url: Option<String>) -> Result<String> {
+    let mut config = Config::load()?;
+    let profile_name = selected_profile_name(&config, profile_override);
+    config.profile(&profile_name)?;
+    if let Some(profile) = config.profiles.get_mut(&profile_name) {
+        profile.service_url = url;
     }
     config.save()?;
     Ok(profile_name)
@@ -446,7 +462,10 @@ fn env_credential() -> Result<Option<StoredCredential>> {
     })?;
     let receiver = auth::validate_address(&receiver)
         .map_err(|e| CliError::Config(format!("{}: {e}", default::SERVICE_HOTKEY_ENV)))?;
-    let secret = HotkeySecret::Uri { value };
+    let secret = HotkeySecret::Uri {
+        value,
+        scheme: Scheme::Sr25519,
+    };
     let hotkey = auth::ss58_of(&secret)
         .map_err(|e| CliError::Config(format!("{}: {e}", default::HOTKEY_URI_ENV)))?;
     Ok(Some(StoredCredential::Hotkey {
