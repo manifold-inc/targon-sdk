@@ -34,9 +34,11 @@ class Client:
     Authentication is either a bearer ``api_key`` (existing default) or a
     Bittensor hotkey signer (``signer``, ``wallet``, ``wallet_name`` +
     ``hotkey_name``, ``uri``, ``mnemonic`` or ``seed``) for ``btauth/1``
-    signed requests. Set ``sign_requests=True`` (or pass ``signed=True`` per
-    call) to sign requests with the hotkey; signed requests omit the
-    ``Authorization`` header and never use the retrying session.
+    signed requests. When no API key is configured, a signer/hotkey-only
+    client signs requests by default; when both an API key and a signer are
+    configured, pass ``sign_requests=True`` (or ``signed=True`` per call) to
+    select signing explicitly. Signed requests omit the ``Authorization``
+    header and never use the retrying session.
 
     Attributes:
         config (Config): Configuration including API key, timeout, retries, etc.
@@ -67,7 +69,7 @@ class Client:
         receiver: Optional[str] = None,
         service_document_url: Optional[str] = None,
         balance_url: Optional[str] = None,
-        sign_requests: bool = False,
+        sign_requests: Optional[bool] = None,
         network: Optional[str] = None,
         wallet_path: Optional[str] = None,
     ) -> None:
@@ -356,7 +358,7 @@ class Client:
         receiver: Optional[str] = None,
         service_document_url: Optional[str] = None,
         balance_url: Optional[str] = None,
-        sign_requests: bool = False,
+        sign_requests: Optional[bool] = None,
         network: Optional[str] = None,
         wallet_path: Optional[str] = None,
     ) -> "Client":

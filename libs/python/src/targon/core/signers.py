@@ -382,16 +382,16 @@ def _signer_from_keyfile_data(data: Any) -> KeypairSigner:
 
     signer: Optional[KeypairSigner] = None
     errors = []
-    secret_phrase = data.get("secretPhrase")
-    if isinstance(secret_phrase, str) and secret_phrase.strip():
-        try:
-            signer = KeypairSigner.from_mnemonic(secret_phrase, scheme=scheme)
-        except SignerError as exc:
-            errors.append(str(exc))
     secret_seed = data.get("secretSeed")
-    if signer is None and isinstance(secret_seed, str) and secret_seed.strip():
+    if isinstance(secret_seed, str) and secret_seed.strip():
         try:
             signer = KeypairSigner.from_seed(secret_seed, scheme=scheme)
+        except SignerError as exc:
+            errors.append(str(exc))
+    secret_phrase = data.get("secretPhrase")
+    if signer is None and isinstance(secret_phrase, str) and secret_phrase.strip():
+        try:
+            signer = KeypairSigner.from_mnemonic(secret_phrase, scheme=scheme)
         except SignerError as exc:
             errors.append(str(exc))
     private_key = data.get("privateKey")

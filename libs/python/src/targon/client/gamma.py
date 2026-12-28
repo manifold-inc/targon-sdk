@@ -11,6 +11,7 @@ from urllib.parse import parse_qsl, urlencode, urljoin, urlsplit, urlunsplit
 from targon.client.constants import (
     DEFAULT_SERVICE_DOCUMENT_URL,
     DEFAULT_SERVICE_HOTKEY,
+    DEFAULT_SERVICE_NETUID,
     MAX_SERVICE_DOCUMENT_BYTES,
 )
 from targon.core.exceptions import (
@@ -395,6 +396,15 @@ class GammaClient(BaseHTTPClient):
         self._document_url = document_url
         return document
 
+    @staticmethod
+    def _publisher_netuid(hotkey: str, netuid: Optional[int]) -> Optional[int]:
+        """Default Targon's pinned publisher to SN4 unless netuid is explicit."""
+        if netuid is not None:
+            return netuid
+        if hotkey == DEFAULT_SERVICE_HOTKEY:
+            return DEFAULT_SERVICE_NETUID
+        return None
+
     def service_document(
         self,
         url: Optional[str] = None,
@@ -414,8 +424,13 @@ class GammaClient(BaseHTTPClient):
         """
         document = self._document_for(url, refresh=refresh)
         if hotkey is not None:
-            document.require_publisher(hotkey, netuid=netuid)
-        document.require_publisher(self.service_hotkey, netuid=netuid)
+            document.require_publisher(
+                hotkey, netuid=self._publisher_netuid(hotkey, netuid)
+            )
+        effective = self.service_hotkey
+        document.require_publisher(
+            effective, netuid=self._publisher_netuid(effective, netuid)
+        )
         return document
 
     def _fetch_document(self, document_url: str) -> ServiceDocument:
@@ -425,8 +440,14 @@ class GammaClient(BaseHTTPClient):
             timeout=self.client.config.timeout,
             verify=self.client.config.verify_ssl,
             stream=True,
+            allow_redirects=False,
         )
         try:
+            if 300 <= res.status_code < 400:
+                raise ServiceDocumentError(
+                    "service document redirect is not allowed "
+                    f"(HTTP {res.status_code})"
+                )
             if res.status_code >= 400:
                 return self._handle_response(res)
             raw = _read_capped_response(res, MAX_SERVICE_DOCUMENT_BYTES)
@@ -477,7 +498,9 @@ class GammaClient(BaseHTTPClient):
         )
         if needs_document:
             document = self._document_for()
-            document.require_publisher(receiver, netuid=netuid)
+            document.require_publisher(
+                receiver, netuid=self._publisher_netuid(receiver, netuid)
+            )
         return receiver
 
     def resolve_receiver(
@@ -509,7 +532,9 @@ class GammaClient(BaseHTTPClient):
             receiver = explicit.strip()
         else:
             receiver = DEFAULT_SERVICE_HOTKEY
-        document.require_publisher(receiver, netuid=netuid)
+        document.require_publisher(
+            receiver, netuid=self._publisher_netuid(receiver, netuid)
+        )
         return receiver
 
     def balance(
@@ -568,12 +593,22 @@ class GammaClient(BaseHTTPClient):
                     config_key="hotkey",
                 )
 
-        data = self._request(
-            "GET",
-            url,
-            signed=use_signed,
-            receiver=receiver,
-        )
+        if use_signed:
+            data = self._request(
+                "GET",
+                url,
+                signed=True,
+                receiver=receiver,
+            )
+        else:
+            # Balance reads are public: never send the Targon bearer token to
+            # a host named by a service document or balance_url override.
+            data = self._request(
+                "GET",
+                url,
+                signed=False,
+                headers={"Authorization": None},
+            )
         balance = GammaBalance.from_dict(data)
         if balance.hotkey is not None and balance.hotkey.strip() != resolved_hotkey:
             raise HydrationError(

@@ -159,11 +159,19 @@ class BaseHTTPClient:
                 nonce_ns=nonce_ns if attempt == 1 else None,
             )
             prepared.headers.update(auth_headers)
+            session = self.client.signed_session
+            # Session.send() skips merge_environment_settings(), unlike
+            # Session.request(); apply proxy/CA environment settings explicitly.
+            settings = session.merge_environment_settings(
+                prepared.url, {}, None, verify, None
+            )
             try:
-                res = self.client.signed_session.send(
+                res = session.send(
                     prepared,
                     timeout=timeout,
-                    verify=verify,
+                    verify=settings["verify"],
+                    proxies=settings["proxies"],
+                    cert=settings["cert"],
                     allow_redirects=False,
                 )
             except (requests.Timeout, requests.ConnectionError):

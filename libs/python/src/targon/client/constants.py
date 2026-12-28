@@ -3,6 +3,7 @@ API_VERSION_V3 = "/tha/v3"
 
 # Gamma / btauth/1 defaults (see https://targon.com/bittensor/gamma.json).
 DEFAULT_SERVICE_HOTKEY = "5ERJLYPFSqWb7pv2NF64AnGjz5dL6DmJrsQ9WjiWy7ANrsJ8"
+DEFAULT_SERVICE_NETUID = 4
 DEFAULT_SERVICE_DOCUMENT_URL = "https://targon.com/bittensor/gamma.json"
 MAX_SERVICE_DOCUMENT_BYTES = 8 * 1024 * 1024
 

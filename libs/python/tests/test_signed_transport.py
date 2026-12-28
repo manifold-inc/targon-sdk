@@ -16,6 +16,7 @@ from targon import (
     verify_request,
 )
 from targon.core import objects as objects_module
+from targon.core.objects import BaseHTTPClient
 
 BTAUTH = load_fixture("btauth-v1.json")
 ALICE = BTAUTH["keys"]["alice_sr25519"]["ss58"]
@@ -413,6 +414,45 @@ def test_hotkey_mode_sends_no_authorization_and_defaults_org_to_hotkey():
         assert scoped.sandbox_no_retry_session is client.sandbox_no_retry_session
     finally:
         client.close()
+
+
+def test_signed_requests_apply_proxy_and_ca_env(monkeypatch, tmp_path):
+    monkeypatch.setenv("HTTPS_PROXY", "http://proxy.test:8080")
+    monkeypatch.delenv("NO_PROXY", raising=False)
+    monkeypatch.delenv("no_proxy", raising=False)
+    ca_bundle = tmp_path / "ca.pem"
+    ca_bundle.write_text("ca", encoding="utf-8")
+    monkeypatch.setenv("REQUESTS_CA_BUNDLE", str(ca_bundle))
+    client = _signed_client()
+    try:
+        client.signed_session.send = Mock(return_value=RawResponse(200, {"ok": True}))
+        client.request_signed("GET", "/x")
+        kwargs = client.signed_session.send.call_args.kwargs
+        assert kwargs["proxies"].get("https") == "http://proxy.test:8080"
+        assert kwargs["verify"] == str(ca_bundle)
+        assert kwargs["allow_redirects"] is False
+    finally:
+        client.close()
+
+
+def test_hotkey_only_client_signs_by_default():
+    client = Client(seed=ALICE_SEED, base_url="https://api.test")
+    try:
+        assert client.config.sign_requests is True
+        client.session.request = Mock()
+        client.signed_session.send = Mock(return_value=RawResponse(200, {"ok": True}))
+        assert BaseHTTPClient(client)._request("GET", "/x") == {"ok": True}
+        client.session.request.assert_not_called()
+        prepared = client.signed_session.send.call_args.args[0]
+        _verify_prepared(prepared)
+    finally:
+        client.close()
+
+    disabled = Client(seed=ALICE_SEED, base_url="https://api.test", sign_requests=False)
+    try:
+        assert disabled.config.sign_requests is False
+    finally:
+        disabled.close()
 
 
 def test_unsigned_calls_use_existing_session_and_signed_flag_switches():

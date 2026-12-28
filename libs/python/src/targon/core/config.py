@@ -81,7 +81,7 @@ class Config:
         receiver: Optional[str] = None,
         service_document_url: Optional[str] = None,
         balance_url: Optional[str] = None,
-        sign_requests: bool = False,
+        sign_requests: Optional[bool] = None,
         network: Optional[str] = None,
         wallet_path: Optional[str] = None,
     ) -> None:
@@ -131,6 +131,16 @@ class Config:
                 "set the TARGON_API_KEY environment variable.",
                 config_key="api_key",
             )
+
+        # Hotkey-only clients (signer or hotkey configured, no API key) sign
+        # requests by default. When both an API key and a signer/hotkey are
+        # configured, preserve explicit selection via sign_requests.
+        if sign_requests is None:
+            resolved_sign_requests = (
+                resolved_signer is not None or resolved_hotkey is not None
+            ) and resolved_key is None
+        else:
+            resolved_sign_requests = bool(sign_requests)
 
         if not base_url or not isinstance(base_url, str) or not base_url.strip():
             raise ConfigurationError(
@@ -199,7 +209,7 @@ class Config:
         # Hotkey-only clients default their org slug to the signer ss58 as-is
         # (matching the CLI). Pending backend confirmation of slug casing.
         if resolved_org is None and resolved_signer is not None:
-            if sign_requests or resolved_key is None:
+            if resolved_sign_requests or resolved_key is None:
                 resolved_org = resolved_signer.ss58_address
 
         self.api_key = resolved_key.strip() if resolved_key else None
@@ -218,7 +228,7 @@ class Config:
         self.service_hotkey = resolved_service_hotkey
         self.service_document_url = resolved_document_url
         self.balance_url = resolved_balance_url
-        self.sign_requests = bool(sign_requests)
+        self.sign_requests = resolved_sign_requests
         self.network = network
 
         self.headers = {

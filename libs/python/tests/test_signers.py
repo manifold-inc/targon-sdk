@@ -138,6 +138,61 @@ def test_load_keyfile_valid_sr_and_ed(tmp_path):
     assert load_keyfile(pk_path).ss58_address == ALICE_SR["ss58"]
 
 
+def test_keyfile_prefers_secret_seed_over_secret_phrase(tmp_path):
+    mnemonic_vector = FIXTURE["mnemonic_vectors"][0]
+    path = _write_keyfile(
+        tmp_path / "both.json",
+        {
+            "ss58Address": ALICE_SR["ss58"],
+            "cryptoType": 1,
+            "secretSeed": ALICE_SR["seed_hex"],
+            "secretPhrase": mnemonic_vector["mnemonic"],
+        },
+    )
+    assert load_keyfile(path).ss58_address == ALICE_SR["ss58"]
+
+
+def test_hotkey_only_defaults_to_signing_and_both_keeps_explicit_selection():
+    hotkey_only = Client(seed=ALICE_SR["seed_hex"], base_url="https://api.test")
+    try:
+        assert hotkey_only.config.sign_requests is True
+    finally:
+        hotkey_only.close()
+
+    disabled = Client(
+        seed=ALICE_SR["seed_hex"], base_url="https://api.test", sign_requests=False
+    )
+    try:
+        assert disabled.config.sign_requests is False
+    finally:
+        disabled.close()
+
+    hotkey_env = Client(hotkey=ALICE_SR["ss58"], base_url="https://api.test")
+    try:
+        assert hotkey_env.config.sign_requests is True
+    finally:
+        hotkey_env.close()
+
+    both = Client(
+        api_key="pat_test", seed=ALICE_SR["seed_hex"], base_url="https://api.test"
+    )
+    try:
+        assert both.config.sign_requests is False
+    finally:
+        both.close()
+
+    explicit = Client(
+        api_key="pat_test",
+        seed=ALICE_SR["seed_hex"],
+        base_url="https://api.test",
+        sign_requests=True,
+    )
+    try:
+        assert explicit.config.sign_requests is True
+    finally:
+        explicit.close()
+
+
 def test_load_keyfile_mismatch_and_public_only_rejected(tmp_path):
     mismatch = _write_keyfile(
         tmp_path / "mismatch.json",

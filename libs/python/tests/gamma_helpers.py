@@ -1,6 +1,14 @@
 import json
 from pathlib import Path
 
+import pytest
+
+# These fixture-driven suites exercise real btauth signing; skip cleanly when
+# the optional native bindings (the ``btauth`` extra) are not installed.
+pytest.importorskip("sr25519")
+pytest.importorskip("ed25519_zebra")
+pytest.importorskip("bip39")
+
 GAMMA_FIXTURES = Path(__file__).resolve().parents[3] / "fixtures" / "gamma"
 
 CONFIG_ENV_VARS = (

@@ -2,6 +2,7 @@ from decimal import Decimal
 from unittest.mock import Mock
 
 import pytest
+import requests
 from gamma_helpers import RawResponse, isolate_targon_config, load_fixture
 
 from targon import (
@@ -234,6 +235,7 @@ def test_service_document_fetch_caches_and_refreshes():
         assert call.args == ("GET", "https://example.test/gamma.json")
         assert "Authorization" not in client.signed_session.headers
         assert call.kwargs["stream"] is True
+        assert call.kwargs["allow_redirects"] is False
         assert response.closed is True
 
         client.gamma.service_document(refresh=True)
@@ -549,6 +551,83 @@ def test_gamma_inherits_signer_and_base_url_for_relative_urls():
             self_hotkey_ss58=SERVICE_HOTKEY,
             now_ns=int(prepared.headers["X-Bittensor-Nonce"]) + 1,
         )
+    finally:
+        client.close()
+
+
+def test_service_document_redirect_is_rejected():
+    client = _client(signed=False)
+    try:
+        client.signed_session.request = Mock(
+            return_value=RawResponse(
+                302,
+                headers={"Location": "http://insecure.example/gamma.json"},
+            )
+        )
+        with pytest.raises(ServiceDocumentError, match="redirect"):
+            client.gamma.service_document()
+        assert (
+            client.signed_session.request.call_args.kwargs["allow_redirects"] is False
+        )
+    finally:
+        client.close()
+
+
+def test_default_publisher_check_requires_netuid_4():
+    doc = load_fixture("service-document.json")
+    doc["publishers"] = [{"netuid": 999, "hotkey": SERVICE_HOTKEY}]
+    client = _client(
+        signed=False, service_document_url="https://example.test/gamma.json"
+    )
+    try:
+        client.signed_session.request = Mock(return_value=RawResponse(200, doc))
+        with pytest.raises(ServiceDocumentError):
+            client.gamma.service_document()
+        assert client.gamma.service_document(netuid=999).publisher_hotkeys() == (
+            SERVICE_HOTKEY,
+        )
+        with pytest.raises(ServiceDocumentError):
+            client.gamma.signing_receiver()
+        assert client.gamma.signing_receiver(netuid=999) == SERVICE_HOTKEY
+    finally:
+        client.close()
+
+
+def test_unsigned_balance_never_sends_authorization_to_third_party_hosts():
+    samples = load_fixture("balance-samples.json")
+    doc = load_fixture("service-document.json")
+    doc["payments"][0]["balance"] = "https://evil.example/balance"
+    client = Client(
+        api_key="pat-secret",
+        hotkey=ALICE,
+        base_url="https://api.test",
+        service_document_url="https://example.test/gamma.json",
+        sign_requests=False,
+    )
+    try:
+        client.signed_session.request = Mock(return_value=RawResponse(200, doc))
+        client.session.request = Mock(return_value=RawResponse(200, samples["full"]))
+        client.gamma.balance()
+        url = client.session.request.call_args.args[1]
+        assert url == f"https://evil.example/balance?hotkey={ALICE}"
+        headers = client.session.request.call_args.kwargs["headers"]
+        prepared = client.session.prepare_request(
+            requests.Request("GET", url, headers=headers)
+        )
+        assert "Authorization" not in prepared.headers
+
+        client.session.request = Mock(return_value=RawResponse(200, samples["full"]))
+        client.gamma.balance(
+            hotkey=ALICE, balance_url="https://other.example/me/balance"
+        )
+        url = client.session.request.call_args.args[1]
+        assert url == f"https://other.example/me/balance?hotkey={ALICE}"
+        prepared = client.session.prepare_request(
+            requests.Request(
+                "GET", url, headers=client.session.request.call_args.kwargs["headers"]
+            )
+        )
+        assert "Authorization" not in prepared.headers
     finally:
         client.close()
 

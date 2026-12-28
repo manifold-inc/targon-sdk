@@ -238,9 +238,10 @@ each deposit and never a staking hotkey or coldkey. Using `btcli`:
 
 ```bash
 # 1. Mint gamma into a deposit at HOTKEY (TAO is valued at the oracle price;
-#    1 gamma = $1). To fund from an existing gamma balance instead:
-#    btcli gamma deposit --netuid 4 --hotkey HOTKEY --amount-gamma 5
+#    1 gamma = $1). To fund from an existing gamma balance instead, deposit
+#    your coldkey's SN4 gamma balance:
 btcli gamma mint --netuid 4 --hotkey HOTKEY --amount-tao 5
+btcli gamma deposit --netuid 4 --hotkey <HOTKEY_NAME> --all
 
 # 2. Spend gamma at the Targon service hotkey. Spend is fee-free, at least
 #    0.1 gamma unless it empties the deposit, and within the deposit's daily
@@ -266,13 +267,15 @@ signer = KeypairSigner.from_uri("//Alice")  # dev key; use a wallet in productio
 
 client = Client(
     signer=signer,
+    # Hotkey-only clients sign requests by default. Pass sign_requests=False
+    # to disable signing, or sign_requests=True explicitly when both an API
+    # key and a signer are configured.
     # Optional: override the receiver hotkey. It defaults to Targon's pinned
     # 5ERJ…rsJ8 without fetching gamma.json; whenever a service document is
     # fetched (or a custom document URL/receiver is configured), the receiver
     # must appear in the document's publishers or a ServiceDocumentError is
     # raised.
     # service_hotkey="5ERJLYPFSqWb7pv2NF64AnGjz5dL6DmJrsQ9WjiWy7ANrsJ8",
-    sign_requests=True,
 )
 
 document = client.gamma.service_document()
@@ -300,9 +303,12 @@ are encrypted, hashed, ECDSA or post-quantum are rejected with
 mis-signed. ed25519 is supported for signing and verification from a seed or
 keyfile; ed25519 SURI derivation is rejected.
 
-Hotkey mode sends **no** `Authorization` header. When neither `org=` nor
-`TARGON_ORG`/profile org is set, the client uses the signer's ss58 address as
-the organization slug as-is (overridable; backend confirmation pending).
+Hotkey mode sends **no** `Authorization` header. When no API key is configured
+and a signer or hotkey is configured, requests are signed by default; when
+both an API key and a signer/hotkey are configured, pass `sign_requests=True`
+to select signing. When neither `org=` nor `TARGON_ORG`/profile org is set,
+the client uses the signer's ss58 address as the organization slug as-is
+(overridable; backend confirmation pending).
 
 Signed requests:
 
