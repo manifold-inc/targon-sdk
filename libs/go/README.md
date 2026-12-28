@@ -219,6 +219,108 @@ if err != nil {
 }
 ```
 
+## Gamma payments (`btauth/1`)
+
+Targon's subnet 4 service accepts **gamma**, a USD-denominated credit paid to
+the service's hotkey (`1 gamma = $1`). The SDK supports gamma payments over
+HTTP: sign requests with a Bittensor hotkey using `btauth/1`, read the service
+document and hotkey balance, and map HTTP 402/401 to typed errors. No SDK call
+moves gamma or TAO; minting, depositing, and spending are `btcli` chain
+operations (below).
+
+Defaults (overridable via `Config` fields, options, or environment variables):
+
+| Setting | Default | Env var |
+| --- | --- | --- |
+| Service document | `https://targon.com/bittensor/gamma.json` | `TARGON_SERVICE_DOCUMENT_URL` |
+| Service hotkey / receiver | `5ERJLYPFSqWb7pv2NF64AnGjz5dL6DmJrsQ9WjiWy7ANrsJ8` | `TARGON_SERVICE_HOTKEY` (or `TARGON_RECEIVER`) |
+| Balance URL | the gamma payment's `balance` field in the document | `TARGON_BALANCE_URL` |
+| Hotkey URI | — | `TARGON_HOTKEY`, `TARGON_HOTKEY_SCHEME` |
+| Wallet | `~/.bittensor/wallets` | `TARGON_WALLET`, `TARGON_WALLET_PATH` |
+| Keyfile | — | `TARGON_HOTKEY_FILE` |
+
+### Hotkey mode
+
+Configure a hotkey instead of an API key. Hotkey-only clients sign every
+request with `btauth/1` and omit `Authorization`:
+
+```go
+client, err := targon.New(targon.Config{}, targon.WithHotkeyURI("//Alice"))
+// or: WithWallet("mywallet/myhotkey"), WithWalletPath(dir), WithHotkeyFile(path),
+// WithKeypair(kp), WithSigner(s), WithHotkeyScheme(targon.SchemeEd25519).
+
+doc, err := client.Gamma.ServiceDocument(ctx)
+balance, err := client.Gamma.Balance(ctx)
+other, err := client.Gamma.BalanceFor(ctx, "5FHneW...") // unsigned when not the signer
+err = client.Gamma.DoSigned(ctx, http.MethodPost, "/tha/v3/orgs/acme/workloads", nil, body, &out)
+```
+
+- **Signer sources:** `//Alice`/`//Bob` dev URIs (tests only), a Substrate
+  mnemonic (optionally with a `///password` junction), a `0x`-prefixed
+  sr25519 mini-secret or ed25519 32-byte seed, a btcli hotkey JSON keyfile
+  (`secretSeed`/`secretPhrase`/`privateKey`, verified against `ss58Address`),
+  or a wallet under `~/.bittensor/wallets/<wallet>/hotkeys/<hotkey>`.
+- **Schemes:** `sr25519` is the default and the only scheme Targon's live API
+  accepts today. `ed25519` signing is implemented for protocol conformance and
+  the shared golden vector; `ed25519` keys must come from a `0x` seed or
+  mnemonic (Substrate `//URI` junction derivation is not supported for ed25519
+  in Go). Hashed (`cryptoType` 4/6, `hashed`, `hashed-ed25519`) and
+  post-quantum keys are rejected with a clear error.
+- **Encrypted keyfiles** (`$NACL`, `$ANSIBLE_VAULT`, `gAAAAA…`) are not
+  supported; decrypt them with `btcli` or pass the seed/phrase directly.
+- **Hotkey-only org:** when `Org` is empty, the default org slug is the
+  signer's ss58 address as-is (overridable; pending backend confirmation).
+- **Receiver:** an explicitly configured `Receiver`/`TARGON_SERVICE_HOTKEY`
+  must appear in the service document's `publishers`. When unset, the SDK
+  adopts the document's sole publisher and returns a `ConfigError` if the
+  document lists zero or multiple publishers. `BalanceFor` only signs when the
+  requested hotkey matches the signer; other hotkeys are fetched unsigned.
+- **Errors:** HTTP 402 maps to `*InsufficientBalanceError`
+  (`errors.Is(err, targon.ErrInsufficientBalance)`,
+  `targon.IsInsufficientBalance(err)`); 401 maps to `*AuthenticationError`
+  preserving `Reason` (`INVALID_SIGNATURE_HEADERS`, `STALE_SIGNATURE`,
+  `UNAUTHORIZED`); 403 → `*AuthorizationError`; 413 → `*PayloadTooLargeError`.
+- **Retries and redirects:** signed `GET`/`HEAD` retries re-sign with a fresh
+  nonce; signed `POST`/`PUT`/`PATCH`/`DELETE` are never auto-retried (a
+  re-signed paid call is not rejected as a replay and could double-charge).
+  Signed requests do not follow redirects; a 3xx surfaces as an `*APIError`.
+  On 503 `AUTH_UNAVAILABLE`, retry at the application level with a fresh
+  signature.
+- **WebSocket (experimental):** `ConnectTerminalOptions{Signed: true}` signs
+  the terminal WebSocket upgrade request with `btauth/1`. The Targon backend
+  has not confirmed `btauth/1` on WebSocket upgrades.
+
+The wire format is eight `\n`-joined lines with no trailing newline:
+`btauth/1`, scheme (`sr25519`/`ed25519`), uppercase method, percent-encoded
+path + query as sent, lowercase hex SHA-256 of the raw body bytes, unix-ns
+nonce, sender ss58, receiver ss58 (`-` if unbound). `X-Bittensor-Crypto` is
+omitted for `sr25519` and sent as `ed25519` otherwise; the signature header is
+`0x` + lowercase hex. Never sign `<Bytes>…</Bytes>`-wrapped payloads.
+
+### Chain steps with `btcli`
+
+Gamma lives in per-hotkey deposits owned by a coldkey. Use a dedicated hotkey
+for spending (never a staking hotkey or a coldkey). Minting requires gamma to
+be enabled on the subnet and network-wide.
+
+```bash
+btcli wallet new-hotkey -H <HOTKEY_NAME>
+
+# Mint gamma on SN4 by burning alpha bought with TAO ($1 per gamma).
+btcli gamma mint --netuid 4 --hotkey <HOTKEY_NAME> --amount-tao 10
+
+# Or deposit existing gamma from your coldkey's SN4 balance.
+btcli gamma deposit --netuid 4 --hotkey <HOTKEY_NAME> --amount-gamma 5
+
+# Spend gamma at Targon's SN4 service hotkey.
+btcli gamma spend --netuid 4 \
+  --service-hotkey 5ERJLYPFSqWb7pv2NF64AnGjz5dL6DmJrsQ9WjiWy7ANrsJ8 \
+  --amount-gamma 5 -H <HOTKEY_NAME>
+```
+
+Gamma cannot be converted back into alpha or TAO. Shared test vectors live in
+[fixtures/gamma](../../fixtures/gamma/README.md).
+
 ## Development
 
 ```bash
