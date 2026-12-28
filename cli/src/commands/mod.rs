@@ -2,6 +2,7 @@ pub mod api_token;
 pub mod auth;
 pub mod balance;
 pub mod bm;
+pub mod gamma;
 pub mod inventory;
 pub mod member;
 pub mod org;

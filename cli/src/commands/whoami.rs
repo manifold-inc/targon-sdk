@@ -15,14 +15,16 @@ pub async fn handle(ctx: &Context) -> Result<()> {
         Ok(wallet) => Some(wallet.address),
         Err(ClientError::Api {
             status: 402 | 404, ..
-        }) => None,
+        })
+        | Err(ClientError::InsufficientBalance { .. }) => None,
         Err(e) => return Err(e.into()),
     };
     let credits = match ctx.client.credits(org).get().await {
         Ok(credits) => Some(credits),
         Err(ClientError::Api {
             status: 402 | 404, ..
-        }) => None,
+        })
+        | Err(ClientError::InsufficientBalance { .. }) => None,
         Err(e) => return Err(e.into()),
     };
     // A hotkey-signed balance is the hotkey's own credit, and an uncredited
@@ -30,12 +32,13 @@ pub async fn handle(ctx: &Context) -> Result<()> {
     // which a service token (401) or a non-member (404) cannot do.
     let api = ctx.client.balance();
     let balance = match ctx.client.auth().and_then(crate::auth::Auth::hotkey_ss58) {
-        Some(hotkey) => Some(api.for_hotkey(hotkey).await?.remaining_usd),
+        Some(hotkey) => api.for_hotkey(hotkey).await?.remaining_usd,
         None => match api.for_org(org).await {
-            Ok(balance) => Some(balance.remaining_usd),
+            Ok(balance) => balance.remaining_usd,
             Err(ClientError::Api {
                 status: 401 | 404, ..
-            }) => None,
+            })
+            | Err(ClientError::InsufficientBalance { .. }) => None,
             Err(e) => return Err(e.into()),
         },
     };

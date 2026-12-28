@@ -33,13 +33,17 @@ impl CliError {
     pub fn exit_code(&self) -> u8 {
         match self {
             CliError::NotAuthenticated => 3,
+            CliError::Client(ClientError::InsufficientBalance { .. }) => 5,
             CliError::Client(ClientError::Api { status, .. }) => match status {
                 401 | 403 => 3,
                 404 => 4,
                 402 => 5,
                 _ => 1,
             },
-            CliError::Auth(_) | CliError::Config(_) | CliError::NotInteractive(_) => 2,
+            CliError::Auth(_)
+            | CliError::Config(_)
+            | CliError::NotInteractive(_)
+            | CliError::Client(ClientError::InvalidConfig(_)) => 2,
             CliError::Cancelled => 130,
             _ => 1,
         }

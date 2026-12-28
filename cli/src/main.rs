@@ -7,6 +7,7 @@ use clap_complete::generate;
 use targon_cli::auth::Auth;
 use targon_cli::cli::{Cli, Commands};
 use targon_cli::client::Client;
+use targon_cli::commands::gamma::GammaCommands;
 use targon_cli::commands::{self, Context};
 use targon_cli::config;
 use targon_cli::error::{CliError, Result};
@@ -100,7 +101,11 @@ async fn run(cli: Cli) -> Result<()> {
 
     let requires_auth = !matches!(
         cli.command,
-        Commands::Version | Commands::Inventory(_) | Commands::Region
+        Commands::Version
+            | Commands::Inventory(_)
+            | Commands::Region
+            | Commands::Gamma(GammaCommands::Service { .. })
+            | Commands::Gamma(GammaCommands::Balance { .. })
     );
     let resolved = config::resolve(cli.base_url.as_deref(), cli.org.as_deref())?;
     let auth = match resolved.credential {
@@ -140,6 +145,7 @@ async fn run(cli: Cli) -> Result<()> {
         Commands::Inventory(cmd) => commands::inventory::handle(&ctx, cmd).await,
         Commands::Region => commands::region::handle(&ctx).await,
         Commands::Balance => commands::balance::handle(&ctx).await,
+        Commands::Gamma(cmd) => commands::gamma::handle(&ctx, cmd).await,
         Commands::Whoami => commands::whoami::handle(&ctx).await,
         Commands::Version => commands::version::handle(&ctx).await,
     }

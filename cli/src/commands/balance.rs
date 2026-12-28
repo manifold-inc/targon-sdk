@@ -44,24 +44,30 @@ pub async fn handle(ctx: &Context) -> Result<()> {
             Cell::new(balance.org.as_deref().unwrap_or_default()),
             Cell::new(balance.org_type.as_deref().unwrap_or_default()),
             Cell::new(balance.role.as_deref().unwrap_or_default()),
-            Cell::new(&balance.credited_usd),
-            Cell::new(&balance.used_usd),
-            Cell::new(&balance.remaining_usd),
+            Cell::new(balance.credited_usd.as_deref().unwrap_or_default()),
+            Cell::new(balance.used_usd.as_deref().unwrap_or_default()),
+            Cell::new(balance.remaining_usd.as_deref().unwrap_or_default()),
         ]);
     }
     table::print(&output);
     Ok(())
 }
 
-fn print_one(balance: &Balance) -> Result<()> {
+pub(crate) fn print_one(balance: &Balance) -> Result<()> {
     if let Some(hotkey) = &balance.hotkey {
         style::field("Hotkey", hotkey);
     }
     if let Some(org) = &balance.org {
         style::field("Organization", org);
     }
-    style::field("Credited", format!("${}", balance.credited_usd));
-    style::field("Used", format!("${}", balance.used_usd));
-    style::field("Remaining", format!("${}", balance.remaining_usd));
+    if let Some(credited) = &balance.credited_usd {
+        style::field("Credited", format!("${credited}"));
+    }
+    if let Some(used) = &balance.used_usd {
+        style::field("Used", format!("${used}"));
+    }
+    if let Some(remaining) = &balance.remaining_usd {
+        style::field("Remaining", format!("${remaining}"));
+    }
     Ok(())
 }

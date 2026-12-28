@@ -3,8 +3,8 @@ use std::path::{Path, PathBuf};
 
 use clap::Subcommand;
 
-use crate::auth::{self, HotkeySecret, StoredCredential};
-use crate::client::DEFAULT_BASE_URL;
+use crate::auth::{self, HotkeySecret, Scheme, StoredCredential};
+use crate::client::{Client, DEFAULT_BASE_URL};
 use crate::config::{self, default, Config};
 use crate::error::{CliError, Result};
 use crate::output::{prompt, style};
@@ -45,6 +45,12 @@ pub enum AuthCommands {
         /// Service hotkey (the btauth/1 receiver) the hotkey spends at
         #[arg(long, value_name = "SS58")]
         receiver: Option<String>,
+        /// Signing scheme for a hotkey secret (wallet files carry their own)
+        #[arg(long, value_enum)]
+        scheme: Option<Scheme>,
+        /// Service document URL used to resolve the receiver and saved on login
+        #[arg(long = "service-url", value_name = "URL")]
+        service_url: Option<String>,
         /// Replace the profile's stored credentials without asking
         #[arg(long, short = 'y')]
         yes: bool,
@@ -73,6 +79,8 @@ pub async fn handle(
             hotkey_name,
             api_key,
             receiver,
+            scheme,
+            service_url,
             yes,
         } => {
             login(
@@ -83,6 +91,8 @@ pub async fn handle(
                     hotkey_name,
                     api_key: api_key.as_deref(),
                     receiver: receiver.as_deref(),
+                    scheme: *scheme,
+                    service_url: service_url.as_deref(),
                     yes: *yes,
                 },
                 &profile,
@@ -103,6 +113,8 @@ struct LoginArgs<'a> {
     hotkey_name: &'a str,
     api_key: Option<&'a str>,
     receiver: Option<&'a str>,
+    scheme: Option<Scheme>,
+    service_url: Option<&'a str>,
     yes: bool,
 }
 
@@ -165,11 +177,15 @@ async fn login(args: LoginArgs<'_>, profile: &str, base_url_override: Option<&st
             }
             store_hotkey(
                 profile,
-                HotkeySecret::Uri { value },
+                HotkeySecret::Uri {
+                    value,
+                    scheme: args.scheme.unwrap_or(Scheme::Sr25519),
+                },
                 &args,
                 base_url_override,
                 old.as_ref(),
             )
+            .await
         }
         Method::Wallet => {
             let root = wallet_root(args.wallet_path);
@@ -183,7 +199,17 @@ async fn login(args: LoginArgs<'_>, profile: &str, base_url_override: Option<&st
                 wallet,
                 hotkey,
             };
-            store_hotkey(profile, secret, &args, base_url_override, old.as_ref())
+            if let Some(scheme) = args.scheme {
+                let actual = auth::scheme_of(&secret)?;
+                if scheme != actual {
+                    return Err(CliError::Config(format!(
+                        "wallet hotkey uses {} but --scheme {} was given",
+                        actual.as_str(),
+                        scheme.as_str()
+                    )));
+                }
+            }
+            store_hotkey(profile, secret, &args, base_url_override, old.as_ref()).await
         }
     }
 }
@@ -230,7 +256,7 @@ fn drop_personal_org(profile: &str, old: Option<&StoredCredential>) -> Result<()
     Ok(())
 }
 
-fn store_hotkey(
+async fn store_hotkey(
     profile: &str,
     secret: HotkeySecret,
     args: &LoginArgs<'_>,
@@ -240,7 +266,7 @@ fn store_hotkey(
     let hotkey = auth::ss58_of(&secret)?;
     let same = |old: &StoredCredential| matches!(old, StoredCredential::Hotkey { hotkey: stored, .. } if *stored == hotkey);
     confirm_replace(profile, old, same, args.yes)?;
-    let receiver = resolve_receiver(args.receiver, profile)?;
+    let receiver = resolve_receiver(args.receiver, args.service_url, profile).await?;
 
     config::store_credential(
         profile,
@@ -252,6 +278,9 @@ fn store_hotkey(
         base_url_override,
     )?;
     config::set_service_hotkey(Some(profile), Some(receiver.clone()))?;
+    if let Some(url) = args.service_url {
+        config::set_service_url(Some(profile), Some(url.to_string()))?;
+    }
     drop_personal_org(profile, old)?;
 
     let personal_org = hotkey.clone();
@@ -372,27 +401,75 @@ fn pick(items: &[String], label: &str) -> Result<String> {
     Ok(items[prompt::select(label, items)?].clone())
 }
 
-fn resolve_receiver(flag: Option<&str>, profile: &str) -> Result<String> {
-    let candidate = flag
-        .map(str::to_string)
+/// Receiver for the stored hotkey credential.
+///
+/// The pinned Targon service hotkey is trusted as-is, without fetching
+/// `gamma.json`, when nothing else is configured. A service-document URL
+/// (`--service-url`, `TARGON_SERVICE_URL` or the profile's `service_url`) or a
+/// different receiver (`--receiver`, `TARGON_SERVICE_HOTKEY` or the profile's
+/// `service_hotkey`) is validated against the document's `publishers`, from the
+/// configured document URL or the default Targon service document.
+async fn resolve_receiver(
+    flag: Option<&str>,
+    service_url: Option<&str>,
+    profile: &str,
+) -> Result<String> {
+    let stored = Config::load()
+        .ok()
+        .and_then(|config| config.profile(profile).ok().cloned());
+    let non_empty = |value: Option<&str>| {
+        value
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(str::to_string)
+    };
+
+    let configured = non_empty(flag)
         .or_else(|| {
             std::env::var(default::SERVICE_HOTKEY_ENV)
                 .ok()
                 .filter(|value| !value.is_empty())
         })
         .or_else(|| {
-            Config::load()
+            stored
+                .as_ref()
+                .and_then(|profile| profile.service_hotkey.clone())
+        });
+    let configured = configured
+        .map(|receiver| {
+            auth::validate_address(&receiver).map_err(|e| CliError::Config(e.to_string()))
+        })
+        .transpose()?;
+
+    let document_url = non_empty(service_url)
+        .or_else(|| {
+            std::env::var(default::SERVICE_URL_ENV)
                 .ok()
-                .and_then(|config| config.profile(profile).ok().cloned())
-                .and_then(|profile| profile.service_hotkey)
+                .filter(|value| !value.is_empty())
+        })
+        .or_else(|| {
+            stored
+                .as_ref()
+                .and_then(|profile| profile.service_url.clone())
         });
 
-    if let Some(value) = candidate {
-        return Ok(auth::validate_address(&value)?);
+    let pinned = crate::auth::hotkey::DEFAULT_SERVICE_HOTKEY;
+    let trusts_pinned = document_url.is_none()
+        && configured
+            .as_deref()
+            .is_none_or(|receiver| receiver == pinned);
+    if trusts_pinned {
+        return Ok(pinned.to_string());
     }
-    prompt::require_tty("service hotkey")?;
-    let value = prompt::input("Service hotkey (receiver ss58)")?;
-    Ok(auth::validate_address(&value)?)
+
+    let url =
+        document_url.unwrap_or_else(|| crate::client::DEFAULT_SERVICE_DOCUMENT_URL.to_string());
+    crate::client::api::service::validate_document_url(&url)
+        .map_err(|e| CliError::Config(e.to_string()))?;
+    let document = Client::builder().build()?.service().fetch(&url).await?;
+    document
+        .resolve_receiver(configured.as_deref())
+        .map_err(|e| CliError::Config(e.to_string()))
 }
 
 fn logout(profile: &str) -> Result<()> {
@@ -439,7 +516,9 @@ fn status(
             hotkey,
             receiver,
         }) => {
+            let scheme = auth::scheme_of(&secret)?;
             style::field("Auth", "hotkey (btauth/1)");
+            style::field("Scheme", scheme.as_str());
             style::field("Hotkey", hotkey);
             style::field("Receiver", receiver);
             style::field(

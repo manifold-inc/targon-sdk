@@ -4,6 +4,7 @@ use clap_complete::Shell;
 use crate::commands::api_token::ApiTokenCommands;
 use crate::commands::auth::AuthCommands;
 use crate::commands::bm::BmCommands;
+use crate::commands::gamma::GammaCommands;
 use crate::commands::inventory::InventoryArgs;
 use crate::commands::member::MemberCommands;
 use crate::commands::org::OrgCommands;
@@ -95,6 +96,9 @@ pub enum Commands {
     /// Show spendable balance in USD
     #[command(alias = "bal")]
     Balance,
+    /// Gamma payments: balance, service document, and signed requests
+    #[command(subcommand)]
+    Gamma(GammaCommands),
     /// Show wallet, credits, and active profile
     Whoami,
     /// Show CLI and API versions
