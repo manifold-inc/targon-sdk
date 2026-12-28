@@ -461,9 +461,17 @@ fn status(
             hotkey,
             receiver,
         }) => {
-            let scheme = auth::scheme_of(&secret)?;
+            // `auth status` is a diagnostic: never fail because the key
+            // material cannot be loaded (moved or encrypted wallet, etc.).
+            let scheme = match &secret {
+                HotkeySecret::Uri { scheme, .. } => scheme.to_string(),
+                HotkeySecret::Wallet { .. } => match auth::scheme_of(&secret) {
+                    Ok(scheme) => scheme.to_string(),
+                    Err(err) => format!("unknown ({err})"),
+                },
+            };
             style::field("Auth", "hotkey (btauth/1)");
-            style::field("Scheme", scheme.as_str());
+            style::field("Scheme", scheme);
             style::field("Hotkey", hotkey);
             style::field("Receiver", receiver);
             style::field(

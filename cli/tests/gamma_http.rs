@@ -990,3 +990,141 @@ fn unknown_payment_types_keep_their_balance_without_url_validation() {
         "https://api.targon.com/tha/v3/me/balance"
     );
 }
+
+#[tokio::test]
+async fn bearer_token_is_only_sent_to_the_configured_api_origin() {
+    let api = MockServer::start().await;
+    let other = MockServer::start().await;
+    let (alice, _, _) = addresses();
+    let balance = fixture("balance-samples.json")["full"].clone();
+
+    Mock::given(method("GET"))
+        .and(path("/tha/v3/me/balance"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(balance.clone()))
+        .mount(&api)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/doc-named/balance"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(balance.clone()))
+        .mount(&other)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/gamma.json"))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_string(fixture_text("service-document.json")),
+        )
+        .mount(&api)
+        .await;
+
+    let client = client_for(&api, Some(Auth::Bearer("secret_api_key".to_string())));
+
+    // Same-origin API calls carry the bearer token.
+    let got = client.balance().for_org("acme").await.expect("org balance");
+    assert_eq!(got.remaining_usd.as_deref(), Some("3.75"));
+
+    // An absolute URL on another host (e.g. a document-named balance URL)
+    // must never receive the bearer API key.
+    let other_url = format!("{}/doc-named/balance", other.uri());
+    let got = client
+        .balance()
+        .get(&other_url, &alice)
+        .await
+        .expect("cross-origin balance");
+    assert_eq!(got.remaining_usd.as_deref(), Some("3.75"));
+
+    // Service document fetches are public: unsigned even on the API origin and
+    // even when the client holds a bearer token.
+    let doc = client
+        .service()
+        .fetch(&format!("{}/gamma.json", api.uri()))
+        .await
+        .expect("document fetch");
+    assert!(doc.gamma_payment().is_ok());
+
+    let api_requests = api.received_requests().await.unwrap();
+    let org_request = api_requests
+        .iter()
+        .find(|request| request.url.path() == "/tha/v3/me/balance")
+        .expect("org balance request");
+    assert_eq!(
+        header(org_request, "authorization"),
+        Some("Bearer secret_api_key")
+    );
+    let doc_request = api_requests
+        .iter()
+        .find(|request| request.url.path() == "/gamma.json")
+        .expect("document request");
+    assert!(
+        doc_request.headers.get("authorization").is_none(),
+        "service documents are fetched unsigned"
+    );
+    let other_requests = other.received_requests().await.unwrap();
+    assert_eq!(other_requests.len(), 1);
+    assert!(
+        other_requests[0].headers.get("authorization").is_none(),
+        "bearer key must not leak to a document-named host"
+    );
+}
+
+#[tokio::test]
+async fn bearer_and_anonymous_gets_are_not_retried() {
+    let server = MockServer::start().await;
+    Mock::given(any())
+        .respond_with(ResponseTemplate::new(503).set_body_json(json!({
+            "error": "Service unavailable",
+            "reason": "AUTH_UNAVAILABLE"
+        })))
+        .mount(&server)
+        .await;
+
+    let bearer = client_for(&server, Some(Auth::Bearer("secret_api_key".to_string())));
+    let err = bearer.balance().list().await.expect_err("503");
+    assert_eq!(err.status(), Some(503));
+    assert_eq!(
+        server.received_requests().await.unwrap().len(),
+        1,
+        "bearer requests keep main's no-retry behaviour"
+    );
+
+    let anonymous = client_for(&server, None);
+    let err = anonymous.balance().list().await.expect_err("503");
+    assert_eq!(err.status(), Some(503));
+    assert_eq!(
+        server.received_requests().await.unwrap().len(),
+        2,
+        "unauthenticated GETs are not retried either"
+    );
+}
+
+#[tokio::test]
+async fn service_document_redirect_is_not_followed() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/redirect.json"))
+        .respond_with(ResponseTemplate::new(302).insert_header("location", "/gamma.json"))
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/gamma.json"))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_string(fixture_text("service-document.json")),
+        )
+        .mount(&server)
+        .await;
+
+    let client = client_for(&server, None);
+    let err = client
+        .service()
+        .fetch(&format!("{}/redirect.json", server.uri()))
+        .await
+        .expect_err("a redirect must not be followed for a service document");
+    assert_eq!(err.status(), Some(302));
+    let requests = server.received_requests().await.unwrap();
+    assert_eq!(
+        requests.len(),
+        1,
+        "the redirect target must not be requested"
+    );
+    assert_eq!(requests[0].url.path(), "/redirect.json");
+}

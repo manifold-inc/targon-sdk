@@ -13,6 +13,8 @@ use super::error::{ClientError, Result};
 #[derive(Debug, Clone)]
 pub struct HttpClient {
     inner: Client,
+    /// Used for public service-document fetches: never follows redirects.
+    no_redirect: Client,
     config: ClientConfig,
 }
 
@@ -26,8 +28,16 @@ impl HttpClient {
             builder = builder.redirect(reqwest::redirect::Policy::none());
         }
         let inner = builder.build()?;
+        let no_redirect = Client::builder()
+            .user_agent(concat!("targon-cli/", env!("CARGO_PKG_VERSION")))
+            .redirect(reqwest::redirect::Policy::none())
+            .build()?;
 
-        Ok(Self { inner, config })
+        Ok(Self {
+            inner,
+            no_redirect,
+            config,
+        })
     }
 
     pub fn auth(&self) -> Option<&Auth> {
@@ -157,15 +167,16 @@ impl HttpClient {
     }
 
     /// GET an absolute URL as raw bytes, refusing responses larger than
-    /// `max_bytes` before buffering them in full.
+    /// `max_bytes` before buffering them in full. Service documents are public:
+    /// the request is unsigned and redirects are not followed.
     pub async fn get_absolute_bytes(&self, url: &str, max_bytes: usize) -> Result<Vec<u8>> {
         let resp = self
-            .send(
-                self.inner
-                    .request(Method::GET, url)
-                    .timeout(self.config.timeout),
-            )
+            .no_redirect
+            .request(Method::GET, url)
+            .timeout(self.config.timeout)
+            .send()
             .await?;
+        let resp = self.check(resp).await?;
 
         if let Some(length) = resp.content_length() {
             if length > max_bytes as u64 {
@@ -217,12 +228,14 @@ impl HttpClient {
 
     async fn send(&self, builder: RequestBuilder) -> Result<Response> {
         // Only idempotent methods are safe to retry, and every retry re-builds
-        // the request so a signed request gets a fresh nonce.
-        let max_retries = if allows_retry(&builder) {
-            self.config.max_retries
-        } else {
-            0
-        };
+        // the request so a signed request gets a fresh nonce. Bearer and
+        // unknown auth keep the pre-btauth no-retry behaviour.
+        let max_retries =
+            if matches!(self.config.auth, Some(Auth::Hotkey(_))) && allows_retry(&builder) {
+                self.config.max_retries
+            } else {
+                0
+            };
         let mut retries = 0;
         let mut builder = builder;
         loop {
@@ -255,10 +268,14 @@ impl HttpClient {
         match &self.config.auth {
             None => {}
             Some(Auth::Bearer(token)) => {
-                let mut value = HeaderValue::from_str(&format!("Bearer {token}"))
-                    .map_err(|e| ClientError::InvalidConfig(e.to_string()))?;
-                value.set_sensitive(true);
-                request.headers_mut().insert(AUTHORIZATION, value);
+                // The bearer API key is only ever sent to the configured Targon
+                // API origin, never to a host named by a service document.
+                if same_origin(&self.config.base_url, request.url()) {
+                    let mut value = HeaderValue::from_str(&format!("Bearer {token}"))
+                        .map_err(|e| ClientError::InvalidConfig(e.to_string()))?;
+                    value.set_sensitive(true);
+                    request.headers_mut().insert(AUTHORIZATION, value);
+                }
             }
             Some(Auth::Hotkey(signer)) => {
                 let target = target(request.url());
@@ -318,6 +335,17 @@ fn allows_retry(builder: &RequestBuilder) -> bool {
         .try_clone()
         .and_then(|clone| clone.build().ok())
         .is_some_and(|request| matches!(*request.method(), Method::GET | Method::HEAD))
+}
+
+/// Scheme, host and port must match the configured API base URL before a
+/// bearer token is attached to a request.
+fn same_origin(base_url: &str, url: &Url) -> bool {
+    let Ok(base) = Url::parse(base_url) else {
+        return false;
+    };
+    base.scheme() == url.scheme()
+        && base.host_str() == url.host_str()
+        && base.port_or_known_default() == url.port_or_known_default()
 }
 
 /// Path plus query exactly as the request line will carry them.

@@ -1,4 +1,5 @@
 use std::process::ExitCode;
+use std::sync::Arc;
 
 use clap::error::ErrorKind;
 use clap::{CommandFactory, Parser};
@@ -108,12 +109,26 @@ async fn run(cli: Cli) -> Result<()> {
             | Commands::Gamma(GammaCommands::Balance { .. })
     );
     let resolved = config::resolve(cli.base_url.as_deref(), cli.org.as_deref())?;
-    let auth = match resolved.credential {
+    let mut auth = match resolved.credential {
         Some(credential) => Some(Auth::from_stored(credential)?),
         None => None,
     };
     if requires_auth && auth.is_none() {
         return Err(CliError::NotAuthenticated);
+    }
+    // Every signed command validates its btauth/1 receiver: the pinned default
+    // is trusted without a fetch, while a configured service-document URL or
+    // any other receiver must be listed in the document's publishers. Gamma
+    // commands resolve and validate their own receiver.
+    if !matches!(cli.command, Commands::Gamma(_)) {
+        if let Some(Auth::Hotkey(signer)) = &auth {
+            let receiver =
+                commands::gamma::resolve_receiver(&resolved.profile, Some(signer.receiver()), None)
+                    .await?;
+            if receiver != signer.receiver() {
+                auth = Some(Auth::Hotkey(Arc::new(signer.with_receiver(receiver))));
+            }
+        }
     }
 
     let client = Client::builder()

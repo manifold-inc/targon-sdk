@@ -1549,3 +1549,237 @@ async fn gamma_sign_and_balance_validate_configured_documents_and_receivers() {
     assert_exit(&output, 0);
     assert_eq!(json_stdout(&output)["remaining_usd"], "3.75");
 }
+
+#[tokio::test]
+async fn regular_signed_commands_validate_the_receiver() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/other.json"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_string(fixture_text("service-document-other-publisher.json")),
+        )
+        .mount(&server)
+        .await;
+    mount_document(&server, "/bob.json", &publisher_document(BOB_SR)).await;
+    let balance = fixture("balance-samples.json")["full"].clone();
+    Mock::given(method("GET"))
+        .and(path("/tha/v3/me/balance"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(balance))
+        .mount(&server)
+        .await;
+    let other_url = format!("{}/other.json", server.uri());
+    let bob_url = format!("{}/bob.json", server.uri());
+    let base_url = server.uri();
+
+    let balance_requests = |requests: &[Request]| -> usize {
+        requests
+            .iter()
+            .filter(|request| request.url.path() == "/tha/v3/me/balance")
+            .count()
+    };
+
+    // Env credential with a custom receiver not listed in the configured
+    // document: the regular `balance` command exits 2 and sends nothing.
+    let home = TempDir::new().unwrap();
+    let output = run_with_env(
+        &home,
+        &[
+            ("TARGON_HOTKEY_URI", "//Alice"),
+            ("TARGON_SERVICE_HOTKEY", BOB_SR),
+            ("TARGON_SERVICE_URL", &other_url),
+        ],
+        &["--base-url", &base_url, "balance", "--json"],
+    );
+    assert_exit(&output, 2);
+    let stderr = json_stderr(&output);
+    assert!(
+        stderr["error"].as_str().unwrap().contains("not listed"),
+        "{stderr}"
+    );
+    assert_eq!(
+        balance_requests(&server.received_requests().await.unwrap()),
+        0,
+        "no signed balance request may be sent when the receiver is not listed"
+    );
+
+    // Same env credential with a document that lists the receiver: the
+    // hotkey-only (no API key) request is signed with the validated receiver.
+    let home = TempDir::new().unwrap();
+    let output = run_with_env(
+        &home,
+        &[
+            ("TARGON_HOTKEY_URI", "//Alice"),
+            ("TARGON_SERVICE_HOTKEY", BOB_SR),
+            ("TARGON_SERVICE_URL", &bob_url),
+        ],
+        &["--base-url", &base_url, "balance", "--json"],
+    );
+    assert_exit(&output, 0);
+    assert_eq!(json_stdout(&output)["remaining_usd"], "3.75");
+    let requests = server.received_requests().await.unwrap();
+    let balance_request = requests
+        .iter()
+        .find(|request| request.url.path() == "/tha/v3/me/balance")
+        .expect("balance request");
+    verify_signed_request(balance_request, Scheme::Sr25519, ALICE_SR, BOB_SR);
+    let doc_request = requests
+        .iter()
+        .rev()
+        .find(|request| request.url.path() == "/bob.json")
+        .expect("document fetched for validation");
+    assert!(doc_request.headers.get("x-bittensor-signature").is_none());
+
+    // Stored credential plus a profile service_url whose publishers do not
+    // list the stored receiver: rejected before signing.
+    let before = balance_requests(&server.received_requests().await.unwrap());
+    let home = TempDir::new().unwrap();
+    write_config(&home, &hotkey_profile_config(Some(&other_url), None));
+    write_alice_credential(&home, SERVICE_HOTKEY);
+    let output = run(&home, &["--base-url", &base_url, "balance", "--json"]);
+    assert_exit(&output, 2);
+    assert!(json_stderr(&output)["error"]
+        .as_str()
+        .unwrap()
+        .contains("not listed"));
+    assert_eq!(
+        balance_requests(&server.received_requests().await.unwrap()),
+        before
+    );
+
+    // Pinned default receiver with no document URL: trusted without a fetch.
+    let before_docs = server
+        .received_requests()
+        .await
+        .unwrap()
+        .iter()
+        .filter(|request| request.url.path().ends_with(".json"))
+        .count();
+    let home = TempDir::new().unwrap();
+    write_config(&home, &hotkey_profile_config(None, None));
+    write_alice_credential(&home, SERVICE_HOTKEY);
+    let output = run(&home, &["--base-url", &base_url, "balance", "--json"]);
+    assert_exit(&output, 0);
+    let requests = server.received_requests().await.unwrap();
+    assert_eq!(
+        requests
+            .iter()
+            .filter(|request| request.url.path().ends_with(".json"))
+            .count(),
+        before_docs,
+        "the pinned default with no document URL must not fetch gamma.json"
+    );
+    let balance_request = requests
+        .iter()
+        .rev()
+        .find(|request| request.url.path() == "/tha/v3/me/balance")
+        .expect("balance request");
+    verify_signed_request(balance_request, Scheme::Sr25519, ALICE_SR, SERVICE_HOTKEY);
+}
+
+#[tokio::test]
+async fn gamma_service_use_updates_the_stored_credential_receiver() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/alice.json"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_string(fixture_text("service-document-other-publisher.json")),
+        )
+        .mount(&server)
+        .await;
+    let balance = fixture("balance-samples.json")["full"].clone();
+    Mock::given(method("GET"))
+        .and(path("/tha/v3/me/balance"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(balance))
+        .mount(&server)
+        .await;
+    let document_url = format!("{}/alice.json", server.uri());
+
+    let home = TempDir::new().unwrap();
+    write_config(&home, &hotkey_profile_config(None, None));
+    write_alice_credential(&home, SERVICE_HOTKEY);
+    let output = run(
+        &home,
+        &[
+            "gamma",
+            "service",
+            "--url",
+            &document_url,
+            "--use",
+            "--json",
+        ],
+    );
+    assert_exit(&output, 0);
+
+    let credential = read_json(&home.path().join(".targon").join("credentials-default"));
+    assert_eq!(credential["receiver"], ALICE_SR);
+    let config = fs::read_to_string(home.path().join(".targon").join("config.toml")).unwrap();
+    assert!(config.contains(&document_url), "{config}");
+    assert!(config.contains(ALICE_SR), "{config}");
+
+    // The regular command now validates and signs with the same receiver.
+    let output = run(&home, &["--base-url", &server.uri(), "balance", "--json"]);
+    assert_exit(&output, 0);
+    let requests = server.received_requests().await.unwrap();
+    let balance_request = requests
+        .iter()
+        .find(|request| request.url.path() == "/tha/v3/me/balance")
+        .expect("balance request");
+    verify_signed_request(balance_request, Scheme::Sr25519, ALICE_SR, ALICE_SR);
+
+    // A bearer credential is left untouched by --use.
+    let bearer_home = TempDir::new().unwrap();
+    write_credential(
+        &bearer_home,
+        "default",
+        &json!({"kind": "bearer", "token": "secret_api_key"}),
+    );
+    let output = run(
+        &bearer_home,
+        &[
+            "gamma",
+            "service",
+            "--url",
+            &document_url,
+            "--use",
+            "--json",
+        ],
+    );
+    assert_exit(&output, 0);
+    let credential = read_json(
+        &bearer_home
+            .path()
+            .join(".targon")
+            .join("credentials-default"),
+    );
+    assert_eq!(credential["kind"], "bearer");
+    assert_eq!(credential["token"], "secret_api_key");
+}
+
+#[test]
+fn auth_status_does_not_load_the_wallet_key() {
+    let home = TempDir::new().unwrap();
+    write_credential(
+        &home,
+        "default",
+        &json!({
+            "kind": "hotkey",
+            "secret": {
+                "source": "wallet",
+                "path": home.path().join(".bittensor").join("wallets").display().to_string(),
+                "wallet": "missing",
+                "hotkey": "default"
+            },
+            "hotkey": ALICE_SR,
+            "receiver": SERVICE_HOTKEY
+        }),
+    );
+    let output = run(&home, &["auth", "status"]);
+    assert_exit(&output, 0);
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains("scheme"), "{stdout}");
+    assert!(stdout.contains("unknown"), "{stdout}");
+    assert!(stdout.contains("missing/default"), "{stdout}");
+    assert!(stdout.contains("hotkey (btauth/1)"), "{stdout}");
+}

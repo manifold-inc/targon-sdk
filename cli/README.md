@@ -86,14 +86,22 @@ service-document URL (`--service-url`, `TARGON_SERVICE_URL`, or the profile's
 against that document's `publishers` — a configured receiver must be listed,
 an unset receiver adopts the document's sole publisher, a multi-publisher
 document uses the pinned default when it is listed (otherwise the command
-errors and lists the candidates), and a mismatch is an error. An explicit
-`--service-url` also stores the URL on the profile.
+errors and lists the candidates), and a mismatch is an error. This validation
+runs for every signed command: `targon balance`, `whoami`, `org`, `workload`,
+`vm` and the rest validate the credential's receiver before signing whenever
+that receiver is not the pinned default or a service-document URL is
+configured. An explicit `--service-url` also stores the URL on the profile;
+`targon gamma service --use` saves the URL, the profile's `service_hotkey`, and
+the stored credential's receiver together so every command signs with the same
+receiver.
 
 ### Wallets
 
 `targon auth login --wallet <name>` (or `--wallet-path <DIR>`, or
 `TARGON_WALLET_PATH`) reads `~/.bittensor/wallets/<wallet>/hotkeys/<hotkey>`
-without copying the secret. The signing scheme comes from the file's
+without copying the secret. `targon auth status` reports the scheme for `Uri`
+secrets without loading the key, and prints `unknown (<reason>)` for a wallet
+file that cannot be loaded rather than failing. The signing scheme comes from the file's
 `cryptoType` (`0` ed25519, `1` sr25519; a numeric string is accepted too) or
 `signingScheme` (`sr25519` / `ed25519`); the secret comes from `secretPhrase`
 (Substrate BIP-39 derivation), `secretSeed`, or an ed25519 `privateKey`, and
@@ -120,7 +128,8 @@ Defaults, each overridable:
   (currently `https://api.targon.com/tha/v3/me/balance`)
 
 ```bash
-# Inspect and validate the service document; --use saves the URL and receiver
+# Inspect and validate the service document; --use saves the URL, the
+# profile's service_hotkey, and the stored credential's receiver
 targon gamma service
 targon gamma service --url https://targon.com/bittensor/gamma.json --use
 
@@ -198,11 +207,17 @@ unknown schemes with `401 INVALID_SIGNATURE_HEADERS`; ed25519 signing and
 verification exist for protocol conformance. In hotkey mode:
 
 - `Authorization` is never sent.
+- A bearer API token (`TARGON_API_KEY` or a stored token) is only sent to the
+  configured API base origin; an absolute URL on another host (for example a
+  service document's balance URL) never receives it. Bearer requests are never
+  retried (the pre-btauth behaviour).
+- Service documents are fetched unsigned, with redirects disabled (a 3xx is an
+  error), and must be https or loopback http.
 - The signed target is the wire path plus query, and the body hash is computed
   from the bytes actually sent.
-- Every attempt, including a retry, gets a fresh nonce. Only `GET`/`HEAD` are
-  retried (429/500/502/503/504, at most 2 retries); `POST`/`PUT`/`PATCH`/
-  `DELETE` and 401/402/403 are never retried.
+- Every attempt, including a retry, gets a fresh nonce. Only hotkey-signed
+  `GET`/`HEAD` are retried (429/500/502/503/504, at most 2 retries);
+  `POST`/`PUT`/`PATCH`/`DELETE` and 401/402/403 are never retried.
 - Redirects are not followed: a signed 3xx is reported as an error.
 - The default organization for hotkey-scoped commands is the signer's ss58
   address (pending backend confirmation), overridable with `--org` or

@@ -7,7 +7,7 @@ use reqwest::Url;
 use serde_json::{json, Map, Value};
 
 use crate::auth::hotkey::{self, DEFAULT_SERVICE_HOTKEY};
-use crate::auth::{self, Auth};
+use crate::auth::{self, Auth, StoredCredential};
 use crate::client::{Client, DEFAULT_SERVICE_DOCUMENT_URL};
 use crate::commands::{balance, Context};
 use crate::config::{self, default, Config};
@@ -184,6 +184,21 @@ async fn service_cmd(ctx: &Context, url: Option<&str>, use_profile: bool) -> Res
     if use_profile {
         config::set_service_url(Some(&ctx.profile), Some(url.clone()))?;
         config::set_service_hotkey(Some(&ctx.profile), Some(receiver.clone()))?;
+        // Keep the stored hotkey credential's receiver in step so every
+        // command validates and signs with the same receiver.
+        if let Some(StoredCredential::Hotkey { secret, hotkey, .. }) =
+            config::load_credential(&ctx.profile)?
+        {
+            config::store_credential(
+                &ctx.profile,
+                &StoredCredential::Hotkey {
+                    secret,
+                    hotkey,
+                    receiver: receiver.clone(),
+                },
+                None,
+            )?;
+        }
         style::success(format!(
             "saved service document for profile '{}'",
             ctx.profile
@@ -382,7 +397,7 @@ fn configured_service_document_url(profile: &str, flag: Option<&str>) -> Result<
 /// `service_hotkey`) is validated against the document's `publishers`, from the
 /// configured document URL or the default Targon service document, and a
 /// mismatch is an error.
-pub(crate) async fn resolve_receiver(
+pub async fn resolve_receiver(
     profile: &str,
     receiver_flag: Option<&str>,
     service_url_flag: Option<&str>,
