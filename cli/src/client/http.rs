@@ -1,5 +1,5 @@
 use bytes::Bytes;
-use futures_util::Stream;
+use futures_util::{Stream, StreamExt};
 use reqwest::header::{HeaderMap, HeaderValue, ACCEPT, AUTHORIZATION, CONTENT_TYPE};
 use reqwest::{Client, Method, Request, RequestBuilder, Response, Url};
 use serde::de::DeserializeOwned;
@@ -10,12 +10,6 @@ use crate::auth::{hotkey, Auth};
 use super::config::ClientConfig;
 use super::error::{ClientError, Result};
 
-const HDR_VERSION: &str = "x-bittensor-version";
-const HDR_HOTKEY: &str = "x-bittensor-hotkey";
-const HDR_RECEIVER: &str = "x-bittensor-receiver";
-const HDR_NONCE: &str = "x-bittensor-nonce";
-const HDR_SIGNATURE: &str = "x-bittensor-signature";
-
 #[derive(Debug, Clone)]
 pub struct HttpClient {
     inner: Client,
@@ -24,9 +18,14 @@ pub struct HttpClient {
 
 impl HttpClient {
     pub fn new(config: ClientConfig) -> Result<Self> {
-        let inner = Client::builder()
-            .user_agent(concat!("targon-cli/", env!("CARGO_PKG_VERSION")))
-            .build()?;
+        let mut builder =
+            Client::builder().user_agent(concat!("targon-cli/", env!("CARGO_PKG_VERSION")));
+        // A signed request must never be replayed to a redirect target: the
+        // signature pins the original target and a 3xx is an error to report.
+        if matches!(config.auth, Some(Auth::Hotkey(_))) {
+            builder = builder.redirect(reqwest::redirect::Policy::none());
+        }
+        let inner = builder.build()?;
 
         Ok(Self { inner, config })
     }
@@ -123,6 +122,74 @@ impl HttpClient {
         Ok(resp.bytes_stream())
     }
 
+    /// GET an absolute URL (a service document's balance URL, for example),
+    /// not a path under the configured base URL.
+    pub async fn get_absolute<T: DeserializeOwned>(&self, url: &str) -> Result<T> {
+        self.send_json(
+            self.inner
+                .request(Method::GET, url)
+                .timeout(self.config.timeout),
+        )
+        .await
+    }
+
+    /// GET an absolute URL with extra query parameters appended to whatever
+    /// query it already carries.
+    pub async fn get_absolute_query<T: DeserializeOwned>(
+        &self,
+        url: &str,
+        query: &[(&str, String)],
+    ) -> Result<T> {
+        let mut url =
+            Url::parse(url).map_err(|e| ClientError::InvalidConfig(format!("{url}: {e}")))?;
+        {
+            let mut pairs = url.query_pairs_mut();
+            for (name, value) in query {
+                pairs.append_pair(name, value);
+            }
+        }
+        self.send_json(
+            self.inner
+                .request(Method::GET, url)
+                .timeout(self.config.timeout),
+        )
+        .await
+    }
+
+    /// GET an absolute URL as raw bytes, refusing responses larger than
+    /// `max_bytes` before buffering them in full.
+    pub async fn get_absolute_bytes(&self, url: &str, max_bytes: usize) -> Result<Vec<u8>> {
+        let resp = self
+            .send(
+                self.inner
+                    .request(Method::GET, url)
+                    .timeout(self.config.timeout),
+            )
+            .await?;
+
+        if let Some(length) = resp.content_length() {
+            if length > max_bytes as u64 {
+                return Err(ClientError::Decode(format!(
+                    "response from {url} is {length} bytes; limit is {max_bytes}"
+                )));
+            }
+        }
+
+        let mut body =
+            Vec::with_capacity(resp.content_length().unwrap_or(0).min(max_bytes as u64) as usize);
+        let mut stream = resp.bytes_stream();
+        while let Some(chunk) = stream.next().await {
+            let chunk = chunk?;
+            if body.len() + chunk.len() > max_bytes {
+                return Err(ClientError::Decode(format!(
+                    "response from {url} exceeds {max_bytes} bytes"
+                )));
+            }
+            body.extend_from_slice(&chunk);
+        }
+        Ok(body)
+    }
+
     fn request(&self, method: Method, path: &str) -> RequestBuilder {
         self.inner.request(method, self.config.url(path))
     }
@@ -149,6 +216,33 @@ impl HttpClient {
     }
 
     async fn send(&self, builder: RequestBuilder) -> Result<Response> {
+        // Only idempotent methods are safe to retry, and every retry re-builds
+        // the request so a signed request gets a fresh nonce.
+        let max_retries = if allows_retry(&builder) {
+            self.config.max_retries
+        } else {
+            0
+        };
+        let mut retries = 0;
+        let mut builder = builder;
+        loop {
+            let next = if retries < max_retries {
+                builder.try_clone()
+            } else {
+                None
+            };
+            match self.send_once(builder).await {
+                Ok(resp) => return Ok(resp),
+                Err(err) if err.is_retryable() && next.is_some() => {
+                    retries += 1;
+                    builder = next.expect("checked above");
+                }
+                Err(err) => return Err(err),
+            }
+        }
+    }
+
+    async fn send_once(&self, builder: RequestBuilder) -> Result<Response> {
         let request = self.authorize(builder.build()?)?;
         let resp = self.inner.execute(request).await?;
         self.check(resp).await
@@ -168,18 +262,29 @@ impl HttpClient {
             }
             Some(Auth::Hotkey(signer)) => {
                 let target = target(request.url());
-                let body = request
-                    .body()
-                    .and_then(reqwest::Body::as_bytes)
-                    .unwrap_or_default();
-                let signed = signer.sign(request.method().as_str(), &target, body);
+                let signed = {
+                    let body = match request.body() {
+                        None => &[][..],
+                        Some(body) => body.as_bytes().ok_or_else(|| {
+                            ClientError::Encode(
+                                "cannot sign a request whose body is not in-memory bytes"
+                                    .to_string(),
+                            )
+                        })?,
+                    };
+                    signer.sign(request.method().as_str(), &target, body)
+                };
 
                 let headers = request.headers_mut();
-                insert(headers, HDR_VERSION, hotkey::VERSION, false)?;
-                insert(headers, HDR_HOTKEY, signer.ss58(), false)?;
-                insert(headers, HDR_RECEIVER, signer.receiver(), false)?;
-                insert(headers, HDR_NONCE, &signed.nonce.to_string(), false)?;
-                insert(headers, HDR_SIGNATURE, &signed.signature, true)?;
+                headers.remove(AUTHORIZATION);
+                insert(headers, hotkey::HDR_VERSION, hotkey::VERSION, false)?;
+                insert(headers, hotkey::HDR_HOTKEY, signer.ss58(), false)?;
+                insert(headers, hotkey::HDR_RECEIVER, signer.receiver(), false)?;
+                insert(headers, hotkey::HDR_NONCE, &signed.nonce.to_string(), false)?;
+                if let Some(crypto) = signer.scheme().crypto_header() {
+                    insert(headers, hotkey::HDR_CRYPTO, crypto, false)?;
+                }
+                insert(headers, hotkey::HDR_SIGNATURE, &signed.signature, true)?;
             }
         }
         Ok(request)
@@ -206,6 +311,13 @@ impl HttpClient {
         }
         Err(error)
     }
+}
+
+fn allows_retry(builder: &RequestBuilder) -> bool {
+    builder
+        .try_clone()
+        .and_then(|clone| clone.build().ok())
+        .is_some_and(|request| matches!(*request.method(), Method::GET | Method::HEAD))
 }
 
 /// Path plus query exactly as the request line will carry them.
@@ -238,17 +350,34 @@ async fn error_from_response(resp: Response) -> ClientError {
     let status = resp.status().as_u16();
     let body = resp.text().await.unwrap_or_default();
 
-    let mut error = match serde_json::from_str::<ErrorBody>(&body) {
-        Ok(parsed) if !parsed.error.is_empty() => ClientError::Api {
-            status,
-            reason: parsed.reason,
-            message: parsed.error,
-        },
-        _ => ClientError::Api {
-            status,
-            reason: String::new(),
-            message: body,
-        },
+    let parsed = serde_json::from_str::<ErrorBody>(&body).ok();
+    let reason = parsed
+        .as_ref()
+        .map(|parsed| parsed.reason.clone())
+        .unwrap_or_default();
+    let message = match parsed {
+        Some(parsed) if !parsed.error.is_empty() => parsed.error,
+        _ => body,
+    };
+
+    if status == 402 {
+        // Keep the server's reason (e.g. INSUFFICIENT_BALANCE) visible in the
+        // rendered error, the same way 4xx `Api` errors show theirs.
+        let mut message = if reason.is_empty() {
+            message
+        } else {
+            format!("{reason}: {message}")
+        };
+        message.push_str(
+            "\nthe signing hotkey cannot cover this request; check the balance with: targon gamma balance",
+        );
+        return ClientError::InsufficientBalance { reason, message };
+    }
+
+    let mut error = ClientError::Api {
+        status,
+        reason,
+        message,
     };
 
     if let ClientError::Api {

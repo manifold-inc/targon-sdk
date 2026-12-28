@@ -9,13 +9,13 @@ pub mod http;
 pub mod pagination;
 pub mod types;
 
-pub use config::{ClientConfig, DEFAULT_BASE_URL};
+pub use config::{ClientConfig, DEFAULT_BASE_URL, DEFAULT_SERVICE_DOCUMENT_URL};
 pub use error::{ClientError, Result};
 pub use pagination::{List, Page};
 
 use api::{
-    ApiTokens, BalanceApi, CreditsApi, InventoryApi, Members, Orgs, Projects, ServiceTokens,
-    SshKeys, VersionApi, WalletApi, Workloads,
+    ApiTokens, BalanceApi, CreditsApi, InventoryApi, Members, Orgs, Projects, ServiceApi,
+    ServiceTokens, SshKeys, VersionApi, WalletApi, Workloads,
 };
 use http::HttpClient;
 
@@ -79,6 +79,10 @@ impl Client {
         BalanceApi::new(self.http.clone())
     }
 
+    pub fn service(&self) -> ServiceApi {
+        ServiceApi::new(self.http.clone())
+    }
+
     pub fn inventory(&self) -> InventoryApi {
         InventoryApi::new(self.http.clone())
     }
@@ -93,6 +97,7 @@ pub struct ClientBuilder {
     base_url: Option<String>,
     auth: Option<Auth>,
     timeout: Option<Duration>,
+    max_retries: Option<u32>,
 }
 
 impl ClientBuilder {
@@ -111,6 +116,11 @@ impl ClientBuilder {
         self
     }
 
+    pub fn max_retries(mut self, max_retries: u32) -> Self {
+        self.max_retries = Some(max_retries);
+        self
+    }
+
     pub fn build(self) -> Result<Client> {
         let mut config = ClientConfig::new(self.auth);
         if let Some(base_url) = self.base_url {
@@ -118,6 +128,9 @@ impl ClientBuilder {
         }
         if let Some(timeout) = self.timeout {
             config.timeout = timeout;
+        }
+        if let Some(max_retries) = self.max_retries {
+            config.max_retries = max_retries;
         }
 
         Client::new(config)

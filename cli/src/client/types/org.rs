@@ -112,8 +112,10 @@ pub struct Credits {
     pub currency: String,
 }
 
-/// `GET /me/balance` for the signing hotkey: USD decimal strings.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+/// `GET /me/balance` for the signing hotkey: USD decimal strings. Every field
+/// is optional because the service document's balance URL may return only the
+/// remaining balance, and unknown fields are preserved verbatim.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct Balance {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hotkey: Option<String>,
@@ -123,9 +125,14 @@ pub struct Balance {
     pub org_type: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub role: Option<String>,
-    pub credited_usd: String,
-    pub used_usd: String,
-    pub remaining_usd: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub credited_usd: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub used_usd: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remaining_usd: Option<String>,
+    #[serde(flatten)]
+    pub extra: serde_json::Map<String, serde_json::Value>,
 }
 
 /// `GET /me/balance` for a bearer token with no parameter.

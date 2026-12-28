@@ -32,4 +32,12 @@ impl BalanceApi {
     pub async fn list(&self) -> Result<Balances> {
         self.http.get("/me/balance").await
     }
+
+    /// Balance fetched from a service document's payment balance URL, with the
+    /// hotkey appended while preserving any query the URL already carries.
+    pub async fn get(&self, balance_url: &str, hotkey: &str) -> Result<Balance> {
+        self.http
+            .get_absolute_query(balance_url, &[("hotkey", hotkey.to_string())])
+            .await
+    }
 }
