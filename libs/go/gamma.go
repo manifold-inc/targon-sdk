@@ -165,7 +165,7 @@ func (s *GammaService) resolveBalance(ctx context.Context) (string, string, erro
 	if defaultReceiver == "" {
 		defaultReceiver = DefaultServiceHotkey
 	}
-	if override != "" && !s.client.needsReceiverValidation() {
+	if override != "" && !s.client.needsReceiverValidation() && s.cachedServiceDocument() == nil {
 		return override, defaultReceiver, nil
 	}
 	doc, err := s.ServiceDocument(ctx)
@@ -201,6 +201,14 @@ func (s *GammaService) resolveBalance(ctx context.Context) (string, string, erro
 // publisher; zero or multiple publishers error).
 func (s *GammaService) resolveSignerReceiver(ctx context.Context) (string, error) {
 	if !s.client.needsReceiverValidation() {
+		if doc := s.cachedServiceDocument(); doc != nil {
+			// The client already fetched the service document: validate the
+			// pinned receiver against its publishers without another request.
+			if err := doc.Validate(); err != nil {
+				return "", err
+			}
+			return s.resolveReceiver(doc)
+		}
 		return DefaultServiceHotkey, nil
 	}
 	doc, err := s.ServiceDocument(ctx)
@@ -211,6 +219,22 @@ func (s *GammaService) resolveSignerReceiver(ctx context.Context) (string, error
 		return "", err
 	}
 	return s.resolveReceiver(doc)
+}
+
+// cachedServiceDocument returns the cached document for the configured URL, if
+// a fetch has already populated the cache.
+func (s *GammaService) cachedServiceDocument() *ServiceDocument {
+	cache := s.client.docCache
+	if cache == nil {
+		return nil
+	}
+	docURL := strings.TrimSpace(s.client.cfg.ServiceDocumentURL)
+	cache.mu.Lock()
+	defer cache.mu.Unlock()
+	if cache.doc != nil && cache.url == docURL {
+		return cache.doc
+	}
+	return nil
 }
 
 func (s *GammaService) resolveReceiver(doc *ServiceDocument) (string, error) {

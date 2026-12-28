@@ -675,3 +675,82 @@ func TestSignedWebSocketTrustsPinnedReceiverWithoutDocumentFetch(t *testing.T) {
 		t.Fatalf("receiver header: got %q want pinned %q", gotReceiver, DefaultServiceHotkey)
 	}
 }
+
+func TestDoSignedValidatesPinnedReceiverAgainstCachedDocument(t *testing.T) {
+	isolateTargonEnv(t)
+	run := func(t *testing.T, publisher string) (string, error) {
+		t.Helper()
+		var gotReceiver string
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			gotReceiver = r.Header.Get(HeaderBittensorReceiver)
+			verifySignedHTTP(t, r, nil)
+			_, _ = w.Write([]byte(`{}`))
+		}))
+		defer srv.Close()
+		c, err := New(Config{BaseURL: srv.URL, Timeout: 5 * time.Second}, WithHotkeyURI("//Alice"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer c.Close()
+		// Simulate an earlier ServiceDocument fetch populating the cache for the
+		// default service document URL.
+		docJSON := `{"version":1,"publishers":[{"netuid":4,"hotkey":"` + publisher + `"}],"payments":[{"type":"gamma","signature":"btauth/1","balance":"https://example.com/balance"}]}`
+		doc, err := ParseServiceDocument([]byte(docJSON), DefaultServiceDocumentURL)
+		if err != nil {
+			t.Fatal(err)
+		}
+		c.docCache.mu.Lock()
+		c.docCache.doc = doc
+		c.docCache.url = DefaultServiceDocumentURL
+		c.docCache.mu.Unlock()
+		err = c.Gamma.DoSigned(context.Background(), http.MethodGet, "/x", nil, nil, nil)
+		return gotReceiver, err
+	}
+
+	t.Run("cached publisher matches pinned receiver", func(t *testing.T) {
+		receiver, err := run(t, DefaultServiceHotkey)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if receiver != DefaultServiceHotkey {
+			t.Fatalf("receiver header: got %q", receiver)
+		}
+	})
+
+	t.Run("cached sole publisher adopted", func(t *testing.T) {
+		receiver, err := run(t, aliceSS58)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if receiver != aliceSS58 {
+			t.Fatalf("receiver header: got %q want sole publisher %q", receiver, aliceSS58)
+		}
+	})
+
+	t.Run("cached multiple publishers require explicit receiver", func(t *testing.T) {
+		isolateTargonEnv(t)
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			t.Errorf("request must not be sent when cached publishers are ambiguous")
+		}))
+		defer srv.Close()
+		c, err := New(Config{BaseURL: srv.URL, Timeout: 5 * time.Second}, WithHotkeyURI("//Alice"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer c.Close()
+		docJSON := `{"version":1,"publishers":[{"netuid":4,"hotkey":"` + aliceSS58 + `"},{"netuid":4,"hotkey":"` + bobSS58 + `"}],"payments":[{"type":"gamma","signature":"btauth/1","balance":"https://example.com/balance"}]}`
+		doc, err := ParseServiceDocument([]byte(docJSON), DefaultServiceDocumentURL)
+		if err != nil {
+			t.Fatal(err)
+		}
+		c.docCache.mu.Lock()
+		c.docCache.doc = doc
+		c.docCache.url = DefaultServiceDocumentURL
+		c.docCache.mu.Unlock()
+		err = c.Gamma.DoSigned(context.Background(), http.MethodGet, "/x", nil, nil, nil)
+		var ce *ConfigError
+		if !errors.As(err, &ce) || ce.ConfigKey != "receiver" {
+			t.Fatalf("expected receiver ConfigError, got %v", err)
+		}
+	})
+}
