@@ -1,0 +1,494 @@
+package targon
+
+import (
+	"context"
+	"crypto/ed25519"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"strconv"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/coder/websocket"
+)
+
+func isolateTargonEnv(t *testing.T) {
+	t.Helper()
+	t.Setenv("HOME", t.TempDir())
+	for _, key := range []string{
+		"TARGON_API_KEY", "TARGON_ORG", "TARGON_PROFILE", "TARGON_BASE_URL",
+		"TARGON_HOTKEY", "TARGON_HOTKEY_SCHEME", "TARGON_WALLET", "TARGON_WALLET_PATH",
+		"TARGON_HOTKEY_FILE", "TARGON_SERVICE_HOTKEY", "TARGON_RECEIVER",
+		"TARGON_SERVICE_DOCUMENT_URL", "TARGON_BALANCE_URL",
+	} {
+		t.Setenv(key, "")
+	}
+}
+
+func newHotkeyTestClient(t *testing.T, baseURL string, opts ...Option) *Client {
+	t.Helper()
+	isolateTargonEnv(t)
+	all := append([]Option{
+		WithHotkeyURI("//Alice"),
+		WithReceiver("5FHneW46xGXgs5mUiveU4sbTyGBzmstUspZC92UhjJM694ty"), // //Bob as receiver
+		WithServiceDocumentURL(baseURL + "/gamma.json"),
+	}, opts...)
+	c, err := New(Config{
+		BaseURL: baseURL,
+		Timeout: 5 * time.Second,
+	}, all...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(c.Close)
+	return c
+}
+
+// verifySignedHTTP checks the btauth/1 headers on a received request against
+// the exact method, wire target (path+query), and body bytes on the wire.
+func verifySignedHTTP(t *testing.T, r *http.Request, body []byte) []string {
+	t.Helper()
+	if got := r.Header.Get(HeaderBittensorVersion); got != BTAuthVersion {
+		t.Errorf("X-Bittensor-Version=%q", got)
+	}
+	hotkey := r.Header.Get(HeaderBittensorHotkey)
+	if hotkey == "" {
+		t.Errorf("missing %s", HeaderBittensorHotkey)
+		return nil
+	}
+	nonceStr := r.Header.Get(HeaderBittensorNonce)
+	nonce, err := strconv.ParseInt(nonceStr, 10, 64)
+	if err != nil {
+		t.Errorf("X-Bittensor-Nonce=%q: %v", nonceStr, err)
+	}
+	scheme := Scheme(r.Header.Get(HeaderBittensorCrypto))
+	if scheme == "" {
+		scheme = SchemeSr25519
+	}
+	sig := r.Header.Get(HeaderBittensorSignature)
+	if !strings.HasPrefix(sig, "0x") {
+		t.Errorf("signature must start with 0x: %q", sig)
+	}
+	if sig != strings.ToLower(sig) {
+		t.Errorf("signature must be lowercase hex: %q", sig)
+	}
+	acct, err := SS58Decode(hotkey)
+	if err != nil {
+		t.Errorf("hotkey ss58: %v", err)
+		return nil
+	}
+	payload := BuildPayload(scheme, r.Method, r.RequestURI, body, nonce, hotkey, r.Header.Get(HeaderBittensorReceiver))
+	switch scheme {
+	case SchemeSr25519:
+		if err := verifySr25519Signature(acct.PublicKey, payload, sig); err != nil {
+			t.Errorf("sr25519 signature verification failed: %v (payload=%q)", err, payload)
+		}
+	case SchemeEd25519:
+		raw, err := hex.DecodeString(strings.TrimPrefix(sig, "0x"))
+		if err != nil || len(raw) != ed25519.SignatureSize {
+			t.Errorf("ed25519 signature hex: %v", err)
+			return nil
+		}
+		if !ed25519.Verify(ed25519.PublicKey(acct.PublicKey[:]), payload, raw) {
+			t.Errorf("ed25519 signature verification failed (payload=%q)", payload)
+		}
+	default:
+		t.Errorf("unexpected scheme header %q", scheme)
+	}
+	return []string{nonceStr}
+}
+
+func TestSignRequestHeadersAndUnboundReceiver(t *testing.T) {
+	kp, err := KeypairFromURI("//Alice", SchemeSr25519)
+	if err != nil {
+		t.Fatal(err)
+	}
+	headers, err := SignRequest(kp, "post", "/generate?stream=false", []byte(`{"prompt": "hello"}`), 1752076800000000000, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := headers[HeaderBittensorCrypto]; ok {
+		t.Fatalf("sr25519 must omit crypto header: %+v", headers)
+	}
+	if _, ok := headers[HeaderBittensorReceiver]; ok {
+		t.Fatalf("unbound request must omit receiver header: %+v", headers)
+	}
+	if headers[HeaderBittensorVersion] != "1" ||
+		headers[HeaderBittensorHotkey] != "5GrwvaEF5zXb26Fz9rcQpDWS57CtERHpNehXCPcNoHGKutQY" ||
+		headers[HeaderBittensorNonce] != "1752076800000000000" {
+		t.Fatalf("headers: %+v", headers)
+	}
+	payload := BuildPayload(SchemeSr25519, "POST", "/generate?stream=false", []byte(`{"prompt": "hello"}`), 1752076800000000000, "5GrwvaEF5zXb26Fz9rcQpDWS57CtERHpNehXCPcNoHGKutQY", "")
+	if !strings.HasSuffix(string(payload), "\n-") {
+		t.Fatalf("unbound payload must end with -: %q", payload)
+	}
+}
+
+func TestSignRequestEmptyBodyHash(t *testing.T) {
+	payload := string(BuildPayload(SchemeSr25519, "GET", "/me/balance", nil, 1, "5GrwvaEF5zXb26Fz9rcQpDWS57CtERHpNehXCPcNoHGKutQY", ""))
+	lines := strings.Split(payload, "\n")
+	if len(lines) != 8 {
+		t.Fatalf("expected 8 lines, got %d: %q", len(lines), payload)
+	}
+	want := "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+	if lines[4] != want {
+		t.Fatalf("empty body hash: got %s want %s", lines[4], want)
+	}
+}
+
+func TestNonceSourceStrictlyIncreasing(t *testing.T) {
+	var src nonceSource
+	prev := int64(0)
+	for range 100 {
+		v := src.next(1000)
+		if v <= prev {
+			t.Fatalf("nonce not increasing: %d after %d", v, prev)
+		}
+		prev = v
+	}
+	if v := src.next(5000); v != 5000 {
+		t.Fatalf("clock advance: got %d want 5000", v)
+	}
+}
+
+func TestDoSignedSignsExactWireTargetAndBody(t *testing.T) {
+	body := map[string]any{"prompt": "hello", "n": 1}
+	var got *http.Request
+	var gotBody []byte
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		got = r
+		gotBody, _ = io.ReadAll(r.Body)
+		verifySignedHTTP(t, r, gotBody)
+		if gotAuth := r.Header.Get("Authorization"); gotAuth != "" {
+			t.Errorf("signed request must not carry Authorization: %q", gotAuth)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"ok":true}`))
+	}))
+	defer srv.Close()
+	c := newHotkeyTestClient(t, srv.URL)
+	var out map[string]bool
+	if err := c.Gamma.DoSigned(context.Background(), "post", "/a b", url.Values{"q": {"1&2"}}, body, &out); err != nil {
+		t.Fatal(err)
+	}
+	if !out["ok"] {
+		t.Fatalf("out: %+v", out)
+	}
+	if got.RequestURI != "/a%20b?q=1%262" {
+		t.Fatalf("wire target: %q", got.RequestURI)
+	}
+	wantJSON, _ := json.Marshal(body)
+	if string(gotBody) != string(wantJSON) {
+		t.Fatalf("wire body: got %q want %q", gotBody, wantJSON)
+	}
+	sum := sha256.Sum256(gotBody)
+	if !strings.Contains(string(BuildPayload(SchemeSr25519, got.Method, got.RequestURI, gotBody, 0, "", "")), hex.EncodeToString(sum[:])) {
+		t.Fatal("body hash mismatch")
+	}
+}
+
+func TestDoSignedPreservesEncodedPath(t *testing.T) {
+	var gotURI string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotURI = r.RequestURI
+		verifySignedHTTP(t, r, nil)
+		_, _ = w.Write([]byte(`{}`))
+	}))
+	defer srv.Close()
+	c := newHotkeyTestClient(t, srv.URL)
+	if err := c.Gamma.DoSigned(context.Background(), http.MethodGet, "/a%20b/c?x=1%262", nil, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	if gotURI != "/a%20b/c?x=1%262" {
+		t.Fatalf("request URI: %q", gotURI)
+	}
+}
+
+func TestSignedPostNotAutoRetried(t *testing.T) {
+	var calls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		body, _ := io.ReadAll(r.Body)
+		verifySignedHTTP(t, r, body)
+		w.WriteHeader(http.StatusServiceUnavailable)
+		_, _ = w.Write([]byte(`{"error":"unavailable","reason":"AUTH_UNAVAILABLE"}`))
+	}))
+	defer srv.Close()
+	c := newHotkeyTestClient(t, srv.URL)
+	err := c.Gamma.DoSigned(context.Background(), http.MethodPost, "/paid", nil, map[string]string{"x": "y"}, nil)
+	var apiErr *APIError
+	if !errors.As(err, &apiErr) || apiErr.StatusCode != http.StatusServiceUnavailable {
+		t.Fatalf("expected 503 APIError, got %v", err)
+	}
+	if calls.Load() != 1 {
+		t.Fatalf("signed POST must not be retried: calls=%d", calls.Load())
+	}
+}
+
+func TestSignedGetRetryReSignsWithFreshNonce(t *testing.T) {
+	var mu sync.Mutex
+	var nonces []string
+	var calls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n := calls.Add(1)
+		mu.Lock()
+		nonces = append(nonces, verifySignedHTTP(t, r, nil)...)
+		mu.Unlock()
+		if n == 1 {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			_, _ = w.Write([]byte(`{"error":"unavailable","reason":"AUTH_UNAVAILABLE"}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"ok":true}`))
+	}))
+	defer srv.Close()
+	c := newHotkeyTestClient(t, srv.URL)
+	var out map[string]bool
+	if err := c.Gamma.DoSigned(context.Background(), http.MethodGet, "/me/balance", nil, nil, &out); err != nil {
+		t.Fatal(err)
+	}
+	if calls.Load() != 2 {
+		t.Fatalf("expected 2 attempts, got %d", calls.Load())
+	}
+	if len(nonces) != 2 || nonces[0] == nonces[1] {
+		t.Fatalf("expected two distinct nonces, got %v", nonces)
+	}
+}
+
+func TestSignedRedirectIsSurfacedNotFollowed(t *testing.T) {
+	var followed atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/redirect":
+			http.Redirect(w, r, "/other", http.StatusFound)
+		default:
+			followed.Add(1)
+			_, _ = w.Write([]byte(`{}`))
+		}
+	}))
+	defer srv.Close()
+	c := newHotkeyTestClient(t, srv.URL)
+	err := c.Gamma.DoSigned(context.Background(), http.MethodGet, "/redirect", nil, nil, nil)
+	var apiErr *APIError
+	if !errors.As(err, &apiErr) || apiErr.StatusCode != http.StatusFound {
+		t.Fatalf("expected 302 APIError, got %v", err)
+	}
+	if followed.Load() != 0 {
+		t.Fatalf("signed redirect was followed: %d", followed.Load())
+	}
+}
+
+func TestHotkeyModeDefaultsOrgAndOmitsAuthorization(t *testing.T) {
+	var gotPath, gotAuth string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotPath = r.URL.Path
+		gotAuth = r.Header.Get("Authorization")
+		verifySignedHTTP(t, r, nil)
+		_, _ = w.Write([]byte(`{"items":[]}`))
+	}))
+	defer srv.Close()
+	c := newHotkeyTestClient(t, srv.URL)
+	alice := "5GrwvaEF5zXb26Fz9rcQpDWS57CtERHpNehXCPcNoHGKutQY"
+	if c.Org() != alice {
+		t.Fatalf("default org: got %q want %q", c.Org(), alice)
+	}
+	if c.Config().Receiver != "5FHneW46xGXgs5mUiveU4sbTyGBzmstUspZC92UhjJM694ty" {
+		t.Fatalf("receiver: %q", c.Config().Receiver)
+	}
+	if _, err := c.Projects.List(context.Background(), Page{}); err != nil {
+		t.Fatal(err)
+	}
+	if gotPath != "/tha/v3/orgs/"+alice+"/projects" {
+		t.Fatalf("path: %q", gotPath)
+	}
+	if gotAuth != "" {
+		t.Fatalf("hotkey mode must omit Authorization, got %q", gotAuth)
+	}
+}
+
+func TestOrgOverrideInHotkeyMode(t *testing.T) {
+	var gotPath string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotPath = r.URL.Path
+		_, _ = w.Write([]byte(`{"items":[]}`))
+	}))
+	defer srv.Close()
+	c := newHotkeyTestClient(t, srv.URL)
+	c.cfg.Org = "acme"
+	if _, err := c.Projects.List(context.Background(), Page{}); err != nil {
+		t.Fatal(err)
+	}
+	if gotPath != "/tha/v3/orgs/acme/projects" {
+		t.Fatalf("path: %q", gotPath)
+	}
+}
+
+func TestAPIKeyAndHotkeyNeverSendBothHeaders(t *testing.T) {
+	isolateTargonEnv(t)
+	var mu sync.Mutex
+	seen := map[string]http.Header{}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		seen[r.URL.Path] = r.Header.Clone()
+		mu.Unlock()
+		if r.URL.Path == "/balance" {
+			verifySignedHTTP(t, r, nil)
+		}
+		_, _ = w.Write([]byte(`{"items":[],"hotkey":"5GrwvaEF5zXb26Fz9rcQpDWS57CtERHpNehXCPcNoHGKutQY","remaining_usd":"1.00"}`))
+	}))
+	defer srv.Close()
+	c, err := New(Config{
+		APIKey:  "test-key",
+		Org:     "acme",
+		BaseURL: srv.URL,
+		Timeout: 5 * time.Second,
+	}, WithHotkeyURI("//Alice"), WithReceiver("5FHneW46xGXgs5mUiveU4sbTyGBzmstUspZC92UhjJM694ty"), WithBalanceURL(srv.URL+"/balance"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	if _, err := c.Projects.List(context.Background(), Page{}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.Gamma.Balance(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	apiHeaders := seen["/tha/v3/orgs/acme/projects"]
+	if apiHeaders.Get("Authorization") != "Bearer test-key" {
+		t.Fatalf("bearer mode Authorization: %q", apiHeaders.Get("Authorization"))
+	}
+	if apiHeaders.Get(HeaderBittensorSignature) != "" {
+		t.Fatalf("bearer request must not carry btauth headers: %+v", apiHeaders)
+	}
+	balHeaders := seen["/balance"]
+	if balHeaders.Get("Authorization") != "" {
+		t.Fatalf("signed request must not carry Authorization: %q", balHeaders.Get("Authorization"))
+	}
+	if balHeaders.Get(HeaderBittensorSignature) == "" {
+		t.Fatalf("signed balance request missing signature: %+v", balHeaders)
+	}
+}
+
+func TestSignedEd25519RequestOverWire(t *testing.T) {
+	isolateTargonEnv(t)
+	seed, _ := hex.DecodeString("abf8e5bdbe30c65656c0a3cbd181ff8a56294a69dfedd27982aace4a76909115")
+	kp, err := KeypairFromSeed(seed, SchemeEd25519)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var schemeHeader string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		schemeHeader = r.Header.Get(HeaderBittensorCrypto)
+		verifySignedHTTP(t, r, nil)
+		_, _ = w.Write([]byte(`{}`))
+	}))
+	defer srv.Close()
+	c, err := New(Config{BaseURL: srv.URL, Timeout: 5 * time.Second}, WithKeypair(kp), WithReceiver("5FHneW46xGXgs5mUiveU4sbTyGBzmstUspZC92UhjJM694ty"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	if err := c.Gamma.DoSigned(context.Background(), http.MethodGet, "/x", nil, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	if schemeHeader != string(SchemeEd25519) {
+		t.Fatalf("crypto header: %q", schemeHeader)
+	}
+}
+
+func TestClockInjectionProducesMonotonicNonces(t *testing.T) {
+	var mu sync.Mutex
+	var nonces []int64
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n, _ := strconv.ParseInt(r.Header.Get(HeaderBittensorNonce), 10, 64)
+		mu.Lock()
+		nonces = append(nonces, n)
+		mu.Unlock()
+		_, _ = w.Write([]byte(`{}`))
+	}))
+	defer srv.Close()
+	fixed := time.Unix(0, 1752076800000000000)
+	c := newHotkeyTestClient(t, srv.URL, WithClock(func() time.Time { return fixed }))
+	for range 2 {
+		if err := c.Gamma.DoSigned(context.Background(), http.MethodGet, "/x", nil, nil, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(nonces) != 2 || nonces[0] != 1752076800000000000 || nonces[1] != 1752076800000000001 {
+		t.Fatalf("nonces: %v", nonces)
+	}
+}
+
+func TestExperimentalSignedWebSocketUpgrade(t *testing.T) {
+	isolateTargonEnv(t)
+	for _, tc := range []struct {
+		name string
+		opts []Option
+		cfg  Config
+	}{
+		{name: "hotkey-mode", cfg: Config{}},
+		{name: "api-key-and-hotkey", cfg: Config{APIKey: "test-key", Org: "acme"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			headersCh := make(chan http.Header, 1)
+			uriCh := make(chan string, 1)
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				body, _ := io.ReadAll(r.Body)
+				verifySignedHTTP(t, r, body)
+				headersCh <- r.Header.Clone()
+				uriCh <- r.RequestURI
+				conn, err := websocket.Accept(w, r, nil)
+				if err != nil {
+					return
+				}
+				conn.Close(websocket.StatusNormalClosure, "")
+			}))
+			defer srv.Close()
+			cfg := tc.cfg
+			cfg.BaseURL = srv.URL
+			cfg.Timeout = 5 * time.Second
+			opts := []Option{
+				WithHotkeyURI("//Alice"),
+				WithReceiver("5FHneW46xGXgs5mUiveU4sbTyGBzmstUspZC92UhjJM694ty"),
+			}
+			c, err := New(cfg, opts...)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer c.Close()
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			conn, err := c.Sandboxes.Terminals.Connect(ctx, "wrk-1", "term-1", ConnectTerminalOptions{Signed: true})
+			if err != nil {
+				t.Fatal(err)
+			}
+			_ = conn.Close()
+			select {
+			case uri := <-uriCh:
+				if !strings.HasSuffix(uri, "/workloads/wrk-1/terminals/term-1/ws") {
+					t.Fatalf("upgrade target: %q", uri)
+				}
+			case <-time.After(time.Second):
+				t.Fatal("no websocket upgrade received")
+			}
+			headers := <-headersCh
+			if headers.Get(HeaderBittensorSignature) == "" {
+				t.Fatalf("upgrade request missing signature headers: %+v", headers)
+			}
+			if headers.Get("Authorization") != "" {
+				t.Fatalf("signed upgrade must not carry Authorization: %q", headers.Get("Authorization"))
+			}
+		})
+	}
+}
