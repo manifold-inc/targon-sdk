@@ -9,6 +9,26 @@ Component releases use prefixed tags (`cli/vX.Y.Z`, `python/vX.Y.Z`, …).
 
 ## [Unreleased]
 
+### Added
+- Added shared `fixtures/gamma/` golden vectors, service-document and balance
+  samples, and a fixture verification script for `btauth/1` gamma payments.
+- Added HTTP gamma payments support to the Python, TypeScript, and Go SDKs:
+  `btauth/1` request signing (sr25519; ed25519 signing/verification), service
+  document discovery and publisher validation, hotkey balance reads, typed 402
+  insufficient-balance and 401 authentication errors, and safe retry and
+  no-redirect rules for signed requests.
+- Added `targon gamma balance|service|sign` commands to the Rust CLI, ed25519
+  signing and verification, optional balance USD fields, and signing of
+  absolute balance URLs.
+
+### Changed
+- Documented gamma payments and the `btcli gamma` mint/deposit/spend chain
+  steps in the root README; chain operations remain in `btcli`.
+
+### Fixed
+- Added the required `0x` prefix to the `X-Bittensor-Signature` header emitted
+  by the Rust CLI.
+
 ## [cli/4.3.0] - 2026-12-18
 ### Added
 - Added `btauth/1` authentication: `targon auth login` can sign requests with a Bittensor hotkey instead of an API token.

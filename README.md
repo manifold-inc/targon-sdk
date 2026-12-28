@@ -84,6 +84,100 @@ create, exec, file, freeze, fork, and teardown flows.
 Release maintainers should follow [RELEASING.md](RELEASING.md) for package
 checks, GitHub environment secrets, component tags, and registry publication.
 
+## Gamma payments
+
+Targon's subnet 4 service accepts **gamma**, a USD-denominated credit paid to
+the service's hotkey (`1 gamma = $1`). The SDKs support gamma payments over
+HTTP: sign API requests with a Bittensor hotkey using `btauth/1`, read the
+service document and your balance, and map HTTP 402/401 to typed errors. No
+SDK call moves gamma or TAO; minting, depositing, and spending gamma are
+`btcli` chain operations (below).
+
+Defaults (overridable):
+
+- Service document: `https://targon.com/bittensor/gamma.json`
+- Service hotkey (netuid 4): `5ERJLYPFSqWb7pv2NF64AnGjz5dL6DmJrsQ9WjiWy7ANrsJ8`
+- Balance URL: the gamma payment's `balance` field in the document (currently
+  `https://api.targon.com/tha/v3/me/balance`)
+
+### Signed requests (`btauth/1`)
+
+A signed request carries `X-Bittensor-Version: 1`, `X-Bittensor-Hotkey`,
+`X-Bittensor-Receiver`, `X-Bittensor-Nonce` (unix nanoseconds), and
+`X-Bittensor-Signature` (`0x` + lowercase hex). `X-Bittensor-Crypto` is sent
+for `ed25519` and omitted for `sr25519`. The signature covers eight
+newline-joined lines with no trailing newline:
+
+```
+btauth/1
+<scheme>
+<uppercase HTTP method>
+<percent-encoded path + ?query as sent>
+<sha256 of raw body bytes, lowercase hex>
+<nonce, decimal>
+<sender hotkey ss58>
+<receiver hotkey ss58, or "-" if unbound>
+```
+
+Sign a fresh nonce for every attempt, including retries; never resend an
+already-signed request at the transport layer. Signed requests do not follow
+redirects. The receiver must be listed in the service document's `publishers`
+and defaults to Targon's service hotkey. In hotkey mode the SDK omits
+`Authorization`, and the default organization for hotkey-scoped calls is the
+signer's ss58 address (pending backend confirmation, overridable).
+
+The Python, TypeScript, and Go SDKs add `btauth/1` signing (sr25519 by default;
+ed25519 signing/verification for protocol conformance), btcli wallet keyfile
+loading that rejects hashed and post-quantum keys with a clear error, service
+document parsing/validation, balance reads, and typed insufficient-balance
+(402) and authentication (401, preserving the server's `reason`) errors. See
+each package README for its API:
+
+- [Python](libs/python)
+- [TypeScript](libs/typescript)
+- [Go](libs/go)
+- [CLI](cli)
+
+Targon's live API currently accepts sr25519 signatures only; it rejects
+ed25519 and unknown schemes with `401 INVALID_SIGNATURE_HEADERS`.
+
+### Chain steps with `btcli`
+
+Gamma lives in per-hotkey deposits owned by a coldkey. Use a dedicated hotkey
+for spending (never a staking hotkey or a coldkey); the hotkey signs service
+requests, and the coldkey controls the deposit and its daily spend cap. Minting
+requires gamma to be enabled on the subnet and network-wide.
+
+```bash
+# Create a hotkey for spending (or use an existing one).
+btcli wallet new-hotkey -H <HOTKEY_NAME>
+
+# Mint gamma on SN4 by burning alpha bought with TAO ($1 per gamma).
+btcli gamma mint --netuid 4 --hotkey <HOTKEY_NAME> --amount-tao 10
+
+# Or deposit existing gamma from your coldkey's SN4 balance into the deposit.
+btcli gamma deposit --netuid 4 --hotkey <HOTKEY_NAME> --amount-gamma 5
+
+# Spend gamma at Targon's SN4 service hotkey. The first spend creates the
+# hotkey's Targon account and credits it $1 per gamma (usually within a couple
+# of minutes); later spends add to the same account.
+btcli gamma spend --netuid 4 \
+  --service-hotkey 5ERJLYPFSqWb7pv2NF64AnGjz5dL6DmJrsQ9WjiWy7ANrsJ8 \
+  --amount-gamma 5 -H <HOTKEY_NAME>
+```
+
+Moves, deposits, and spends are at least 0.1 gamma unless a spend empties the
+deposit; a spend is fee-free. Gamma cannot be converted back into alpha or TAO.
+Inspect deposits with `btcli gamma list` and `btcli gamma show --netuid 4
+--hotkey <HOTKEY_NAME>`, and validate a service document with `btcli service
+show --document https://targon.com/bittensor/gamma.json --netuid 4
+--service-hotkey <HOTKEY>`. Credits belong to the hotkey's own Targon account,
+not to an existing organization. See the [Targon gamma guide](https://docs.targon.com/guides/how-to-pay#gamma)
+and the [Bittensor gamma docs](https://www.bittensor.com/docs/guides/gamma) for
+caps, transfers, withdrawals, and coldkey operations.
+
+Shared test vectors live in [fixtures/gamma](fixtures/gamma/README.md).
+
 ## Contributing
 
 We welcome contributions! Please see our contributing guidelines before submitting PRs.
