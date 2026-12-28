@@ -292,7 +292,7 @@ function pairFromKeyfile(
         publicKey = assertHexBytes(explicitPublic, `${label} publicKey`);
       } else if (typeof data.ss58Address === "string" && data.ss58Address) {
         try {
-          publicKey = util.decodeAddress(data.ss58Address);
+          publicKey = util.decodeAddress(data.ss58Address, false, 42);
         } catch (error) {
           const message = error instanceof Error ? error.message : String(error);
           throw new HotkeyLoadError(`${label} has an invalid ss58Address: ${message}`);
@@ -343,7 +343,7 @@ function assertAddressMatches(
     throw new HotkeyLoadError(`${label} ss58Address must be a string`);
   }
   try {
-    util.decodeAddress(expected);
+    util.decodeAddress(expected, false, 42);
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     throw new HotkeyLoadError(`${label} has an invalid ss58Address: ${message}`);
@@ -513,7 +513,7 @@ export async function isValidSs58Address(address: string): Promise<boolean> {
   if (typeof address !== "string" || !address) return false;
   const { util } = await loadKeyring();
   try {
-    util.decodeAddress(address);
+    util.decodeAddress(address, false, 42);
     return true;
   } catch {
     return false;

@@ -7,7 +7,13 @@ import {
   type BtauthHeaders,
   type BtauthSigner,
 } from "./btauth.js";
-import { BtauthConfigError, TargonApiError, apiError, type ApiErrorBody } from "./errors.js";
+import {
+  BtauthConfigError,
+  PayloadTooLargeError,
+  TargonApiError,
+  apiError,
+  type ApiErrorBody,
+} from "./errors.js";
 import { GammaClient, type GammaConfig } from "./gamma.js";
 import { SandboxesService } from "./sandboxes.js";
 import { SandboxTemplatesService } from "./templates.js";
@@ -112,7 +118,12 @@ export class TargonClient {
       if (!this.organization) throw new Error("organization is required");
       if (authMode === "apiKey") {
         this.apiKey = resolveApiKey(config.apiKey);
+      } else if (config.apiKey?.trim()) {
+        this.apiKey = config.apiKey.trim();
       }
+    }
+    if (authMode === "btauth" && config.apiKey?.trim() && !this.apiKey) {
+      this.apiKey = config.apiKey.trim();
     }
     this.baseUrl = (config.baseUrl ?? DEFAULT_BASE_URL).replace(/\/+$/, "");
     this.fetchImpl = config.fetch ?? globalThis.fetch;
@@ -253,6 +264,11 @@ export class TargonClient {
     const headers: Record<string, string> = { Accept: "application/json" };
     if (contentType !== undefined) headers["Content-Type"] = contentType;
     if (authMode === "apiKey") {
+      if (!this.apiKey) {
+        throw new BtauthConfigError(
+          'auth "apiKey" requires an apiKey (pass apiKey or set TARGON_API_KEY)',
+        );
+      }
       headers.Authorization = `Bearer ${this.apiKey}`;
     }
     for (const [key, value] of Object.entries(options.headers ?? {})) {
@@ -260,7 +276,7 @@ export class TargonClient {
     }
     if (signed) {
       if (bodyBytes.byteLength > MAX_SIGNED_BODY_BYTES) {
-        throw new TargonApiError(
+        throw new PayloadTooLargeError(
           413,
           `request body exceeds the 1 MiB signed request limit (${bodyBytes.byteLength} bytes)`,
           "REQUEST_BODY_TOO_LARGE",
@@ -269,7 +285,11 @@ export class TargonClient {
       }
       const btauth = this.assertBtauth();
       for (const key of Object.keys(headers)) {
-        if (key.toLowerCase().startsWith("x-bittensor-")) delete headers[key];
+        const lower = key.toLowerCase();
+        // Hotkey mode never sends Authorization and never lets callers inject X-Bittensor-*.
+        if (lower === "authorization" || lower.startsWith("x-bittensor-")) {
+          delete headers[key];
+        }
       }
       const signedHeaders = await signBtauthRequest(btauth.signer, {
         method,

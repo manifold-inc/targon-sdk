@@ -17,6 +17,7 @@ import type { LoadHotkeyOptions } from "./btauth-keys.js";
 import {
   BtauthConfigError,
   BtauthError,
+  PayloadTooLargeError,
   ServiceDocumentError,
   TargonApiError,
   apiError,
@@ -228,7 +229,7 @@ function assertHttpUrl(value: string, label: string): URL {
   return url;
 }
 
-/** Parses a service document JSON object. Unknown fields are dropped; unknown service/payment types are preserved. */
+/** Parses a service document JSON object. Unknown fields and unknown service/payment types are skipped. */
 export function parseServiceDocument(
   raw: unknown,
   documentUrl?: string,
@@ -818,7 +819,7 @@ export class GammaClient {
         throw new BtauthConfigError("signer is required for signed requests");
       }
       if (input.bodyBytes.byteLength > MAX_SIGNED_BODY_BYTES) {
-        throw new TargonApiError(
+        throw new PayloadTooLargeError(
           413,
           `request body exceeds the 1 MiB signed request limit (${input.bodyBytes.byteLength} bytes)`,
           "REQUEST_BODY_TOO_LARGE",
@@ -837,6 +838,9 @@ export class GammaClient {
         sha256Hex: this.config.sha256Hex,
       });
       stripBtauthHeaders(headers);
+      for (const key of Object.keys(headers)) {
+        if (key.toLowerCase() === "authorization") delete headers[key];
+      }
       Object.assign(headers, signedHeaders);
     } else {
       signed = false;

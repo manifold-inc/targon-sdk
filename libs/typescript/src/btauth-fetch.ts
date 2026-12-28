@@ -56,6 +56,10 @@ async function extractBody(
   if (body === undefined || body === null) {
     return { bytes: new Uint8Array(0), fetchBody: undefined };
   }
+  if (typeof Request !== "undefined" && body instanceof Request) {
+    const bytes = new Uint8Array(await body.arrayBuffer());
+    return { bytes, fetchBody: bytes as unknown as BodyInit };
+  }
   if (typeof body === "string") {
     return { bytes: new TextEncoder().encode(body), fetchBody: body };
   }
