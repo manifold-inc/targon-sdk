@@ -92,9 +92,31 @@ func (s *SandboxTerminalsService) Connect(ctx context.Context, workloadUID, term
 		return nil, err
 	}
 	headers := http.Header{}
-	if options.UseBearer {
+	switch {
+	case options.Signed:
+		// Experimental: btauth/1 on WebSocket upgrades is unconfirmed by the
+		// Targon backend. Sign the exact path+query the upgrade will send.
+		if s.sandboxes.client.signer == nil {
+			return nil, &ConfigError{
+				Message:   "a hotkey signer is required for signed WebSocket upgrades",
+				ConfigKey: "hotkey",
+			}
+		}
+		u, err := url.Parse(rawURL)
+		if err != nil {
+			return nil, &ValidationError{Message: "invalid websocket URL", Field: "url"}
+		}
+		nonce := s.sandboxes.client.nonces.next(s.sandboxes.client.clock().UnixNano())
+		signedHeaders, err := SignRequest(s.sandboxes.client.signer, http.MethodGet, u.RequestURI(), nil, nonce, s.sandboxes.client.cfg.Receiver)
+		if err != nil {
+			return nil, err
+		}
+		for k, v := range signedHeaders {
+			headers.Set(k, v)
+		}
+	case options.UseBearer && s.sandboxes.client.cfg.APIKey != "":
 		headers.Set("Authorization", "Bearer "+s.sandboxes.client.cfg.APIKey)
-	} else {
+	default:
 		ticket, err := s.sandboxes.MintAccessTicket(ctx, workloadUID, options.TicketTTL)
 		if err != nil {
 			return nil, err

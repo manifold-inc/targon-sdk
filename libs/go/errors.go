@@ -69,6 +69,9 @@ func (e *APIError) IsRetryable() bool {
 func (e *APIError) IsNotFound() bool     { return e != nil && e.StatusCode == http.StatusNotFound }
 func (e *APIError) IsUnauthorized() bool { return e != nil && e.StatusCode == http.StatusUnauthorized }
 func (e *APIError) IsForbidden() bool    { return e != nil && e.StatusCode == http.StatusForbidden }
+func (e *APIError) IsPaymentRequired() bool {
+	return e != nil && e.StatusCode == http.StatusPaymentRequired
+}
 func (e *APIError) IsRateLimited() bool {
 	return e != nil && e.StatusCode == http.StatusTooManyRequests
 }
@@ -108,6 +111,10 @@ func mapAPIError(status int, message, reason, requestID string, workloadUID ...s
 		return &GatewayError{APIError: *err}
 	}
 	switch status {
+	case http.StatusPaymentRequired:
+		return &InsufficientBalanceError{APIError: *err}
+	case http.StatusRequestEntityTooLarge:
+		return &PayloadTooLargeError{APIError: *err}
 	case http.StatusUnauthorized:
 		return &AuthenticationError{APIError: *err}
 	case http.StatusForbidden:
@@ -129,6 +136,10 @@ var (
 	ErrAccessTicket       = errors.New("sandbox access ticket error")
 	ErrPayloadTooLarge    = errors.New("sandbox payload too large")
 	ErrGateway            = errors.New("sandbox gateway error")
+
+	// ErrInsufficientBalance matches HTTP 402 responses (for example
+	// {"error":"insufficient_balance"}) via [InsufficientBalanceError].
+	ErrInsufficientBalance = errors.New("insufficient balance")
 )
 
 func sandboxErrorCategory(reason string, status int) error {
@@ -191,6 +202,24 @@ type GatewayError struct{ APIError }
 func (e *GatewayError) Unwrap() error        { return &e.APIError }
 func (e *GatewayError) Is(target error) bool { return target == ErrGateway }
 
+// InsufficientBalanceError is an HTTP 402 response: the hotkey's gamma balance
+// at the service cannot cover the request. The service did no work.
+type InsufficientBalanceError struct{ APIError }
+
+func (e *InsufficientBalanceError) Unwrap() error        { return &e.APIError }
+func (e *InsufficientBalanceError) Is(target error) bool { return target == ErrInsufficientBalance }
+
+// IsInsufficientBalance reports whether err is an HTTP 402 / insufficient
+// balance error.
+func IsInsufficientBalance(err error) bool {
+	var ib *InsufficientBalanceError
+	if errors.As(err, &ib) {
+		return true
+	}
+	var api *APIError
+	return errors.As(err, &api) && api.IsPaymentRequired()
+}
+
 // AuthenticationError is a 401 response.
 type AuthenticationError struct{ APIError }
 
@@ -201,7 +230,7 @@ func (e *AuthenticationError) Error() string {
 	if e.Message != "" {
 		return e.APIError.Error()
 	}
-	return "authentication failed. Check your API key is valid. Set TARGON_API_KEY or pass an API key to New()."
+	return "authentication failed. Check your API key or btauth/1 hotkey signature is valid. Set TARGON_API_KEY or pass an API key / hotkey to New()."
 }
 
 func (e *AuthenticationError) Unwrap() error { return &e.APIError }

@@ -215,4 +215,8 @@ type ConnectTerminalOptions struct {
 	// ticket. Ticket authentication is the default and is safer for URLs.
 	UseBearer bool
 	TicketTTL int
+	// Signed signs the WebSocket upgrade request with btauth/1 instead of
+	// minting a ticket or sending a bearer token. Experimental: the Targon
+	// backend has not confirmed btauth/1 on WebSocket upgrades.
+	Signed bool
 }

@@ -16,6 +16,10 @@ import (
 type retryTransport struct {
 	base       http.RoundTripper
 	maxRetries int
+	// signed marks a transport chain that signs requests below it. Signed
+	// POST/PUT/PATCH/DELETE requests are never retried automatically: a
+	// re-signed paid call is not a replay and could double-charge.
+	signed bool
 }
 
 type noRetryContextKey struct{}
@@ -25,7 +29,7 @@ func (t *retryTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	if base == nil {
 		base = http.DefaultTransport
 	}
-	if t.maxRetries <= 0 || noRetryFromContext(req.Context()) {
+	if t.maxRetries <= 0 || noRetryFromContext(req.Context()) || !t.canRetryMethod(req.Method) {
 		return base.RoundTrip(req)
 	}
 
@@ -41,7 +45,7 @@ func (t *retryTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 		resp, err := base.RoundTrip(cloned)
 		if err != nil {
 			lastErr = err
-			if attempt == t.maxRetries || !retryableMethod(req.Method) {
+			if attempt == t.maxRetries {
 				return nil, err
 			}
 			if err := sleepBackoff(req.Context(), attempt); err != nil {
@@ -49,7 +53,7 @@ func (t *retryTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 			}
 			continue
 		}
-		if !retryableStatus(resp.StatusCode) || !retryableMethod(req.Method) || attempt == t.maxRetries {
+		if !retryableStatus(resp.StatusCode) || attempt == t.maxRetries {
 			return resp, nil
 		}
 		io.Copy(io.Discard, resp.Body)
@@ -62,6 +66,23 @@ func (t *retryTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 		return nil, lastErr
 	}
 	return base.RoundTrip(req)
+}
+
+func (t *retryTransport) canRetryMethod(method string) bool {
+	if !retryableMethod(method) {
+		return false
+	}
+	if t.signed {
+		// A signed GET/HEAD is idempotent and re-signs with a fresh nonce on
+		// each attempt because the signing transport sits below this one.
+		switch method {
+		case http.MethodGet, http.MethodHead, http.MethodOptions, http.MethodTrace:
+			return true
+		default:
+			return false
+		}
+	}
+	return true
 }
 
 func retryableMethod(method string) bool {
@@ -122,19 +143,50 @@ func cloneRequest(req *http.Request) (*http.Request, error) {
 	return cloned, nil
 }
 
-func newHTTPClient(cfg Config, retries bool) *http.Client {
+func newBaseTransport(cfg Config) *http.Transport {
 	transport := http.DefaultTransport.(*http.Transport).Clone()
 	if cfg.SkipTLSVerify {
 		transport.TLSClientConfig = &tls.Config{InsecureSkipVerify: true} //nolint:gosec
 	}
-	var rt http.RoundTripper = transport
+	return transport
+}
+
+func newHTTPClientFromTransport(cfg Config, base http.RoundTripper, retries bool) *http.Client {
+	var rt http.RoundTripper = base
 	if retries && cfg.MaxRetries > 0 {
-		rt = &retryTransport{base: transport, maxRetries: cfg.MaxRetries}
+		rt = &retryTransport{base: base, maxRetries: cfg.MaxRetries}
 	}
 	// Timeout stays 0. A client-wide limit would cap exec and file calls at the
 	// default request deadline. doJSON applies Config.Timeout only when the
 	// request context has no deadline of its own.
 	return &http.Client{Transport: rt}
+}
+
+func newHTTPClient(cfg Config, retries bool) *http.Client {
+	return newHTTPClientFromTransport(cfg, newBaseTransport(cfg), retries)
+}
+
+// newSignedHTTPClient wraps base with btauth/1 signing below retryTransport so
+// every retry re-signs with a fresh nonce. Redirects are never followed for
+// signed requests and are surfaced as errors instead.
+func newSignedHTTPClient(cfg Config, base http.RoundTripper, signer Signer, receiver string, nonces *nonceSource, now func() time.Time, retries bool) *http.Client {
+	signed := &btauthTransport{
+		base:     base,
+		signer:   signer,
+		receiver: receiver,
+		nonces:   nonces,
+		now:      now,
+	}
+	var rt http.RoundTripper = signed
+	if retries && cfg.MaxRetries > 0 {
+		rt = &retryTransport{base: signed, maxRetries: cfg.MaxRetries, signed: true}
+	}
+	return &http.Client{
+		Transport: rt,
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
 }
 
 func (c *Client) withDefaultTimeout(ctx context.Context) (context.Context, context.CancelFunc) {
@@ -201,6 +253,10 @@ func (c *Client) handleJSON(resp *http.Response, out any) error {
 	if err := apiErrorFromResponse(resp, raw); err != nil {
 		return err
 	}
+	return decodeResponseBody(resp, raw, out)
+}
+
+func decodeResponseBody(resp *http.Response, raw []byte, out any) error {
 	if out == nil || resp.StatusCode == http.StatusNoContent || len(bytes.TrimSpace(raw)) == 0 {
 		return nil
 	}
@@ -219,6 +275,91 @@ func (c *Client) handleJSON(resp *http.Response, out any) error {
 		return fmt.Errorf("decode response: %w", err)
 	}
 	return nil
+}
+
+func encodeJSONBody(body any) ([]byte, error) {
+	if body == nil {
+		return nil, nil
+	}
+	raw, err := json.Marshal(body)
+	if err != nil {
+		return nil, fmt.Errorf("encode request: %w", err)
+	}
+	return raw, nil
+}
+
+// doSignedJSON sends one JSON request through the btauth/1-signed client. The
+// body is marshalled once and the same bytes are hashed and sent. Signed
+// redirects are surfaced as [APIError] (the signed client does not follow them).
+func (c *Client) doSignedJSON(ctx context.Context, method, rawURL string, body any, out any) error {
+	if c.signedHTTP == nil || c.signer == nil {
+		return &ConfigError{
+			Message:   "a hotkey signer is required for signed requests. Configure Config.Hotkey, Config.Wallet, or Config.HotkeyFile.",
+			ConfigKey: "hotkey",
+		}
+	}
+	ctx, cancel := c.withDefaultTimeout(ctx)
+	defer cancel()
+	raw, err := encodeJSONBody(body)
+	if err != nil {
+		return err
+	}
+	var reader io.Reader
+	if raw != nil {
+		reader = bytes.NewReader(raw)
+	}
+	req, err := http.NewRequestWithContext(ctx, method, rawURL, reader)
+	if err != nil {
+		return &NetworkError{Message: "failed to build request", Cause: err}
+	}
+	if raw != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	req.Header.Set("Accept", "application/json")
+	req.Header.Set("User-Agent", c.cfg.UserAgent)
+	resp, err := c.signedHTTP.Do(req)
+	if err != nil {
+		return &NetworkError{Message: "request failed", Cause: err}
+	}
+	defer resp.Body.Close()
+	rawResp, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return &NetworkError{Message: "failed to read response", Cause: err}
+	}
+	if resp.StatusCode >= 300 && resp.StatusCode < 400 {
+		message := fmt.Sprintf("signed request was redirected (%d)", resp.StatusCode)
+		if loc := resp.Header.Get("Location"); loc != "" {
+			message += " to " + loc
+		}
+		return &APIError{
+			StatusCode: resp.StatusCode,
+			Message:    message,
+			RequestID:  resp.Header.Get("X-Request-Id"),
+		}
+	}
+	if err := apiErrorFromResponse(resp, rawResp); err != nil {
+		return err
+	}
+	return decodeResponseBody(resp, rawResp, out)
+}
+
+// doPublicJSON sends an unauthenticated JSON GET (for the public service
+// document and public balance reads). No Authorization header is attached.
+func (c *Client) doPublicJSON(ctx context.Context, method, rawURL string, out any) error {
+	ctx, cancel := c.withDefaultTimeout(ctx)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, method, rawURL, nil)
+	if err != nil {
+		return &NetworkError{Message: "failed to build request", Cause: err}
+	}
+	req.Header.Set("Accept", "application/json")
+	req.Header.Set("User-Agent", c.cfg.UserAgent)
+	resp, err := c.publicHTTP.Do(req)
+	if err != nil {
+		return &NetworkError{Message: "request failed", Cause: err}
+	}
+	defer resp.Body.Close()
+	return c.handleJSON(resp, out)
 }
 
 func (c *Client) stream(ctx context.Context, method, path string, query url.Values) (io.ReadCloser, error) {

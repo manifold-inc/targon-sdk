@@ -2,6 +2,7 @@ package targon
 
 import (
 	"fmt"
+	"os"
 	"strings"
 	"time"
 )
@@ -21,6 +22,29 @@ type Config struct {
 	// false except in tests.
 	SkipTLSVerify bool
 	UserAgent     string
+
+	// Hotkey is a Substrate URI ("//Alice", a mnemonic, or a 0x-prefixed
+	// 32-byte seed) used for btauth/1 signing. Dev URIs are for tests only.
+	Hotkey string
+	// HotkeyScheme selects "sr25519" (default) or "ed25519" for Hotkey.
+	HotkeyScheme string
+	// Wallet selects a Bittensor wallet hotkey as "wallet" or
+	// "wallet/hotkey" under WalletPath.
+	Wallet string
+	// WalletPath overrides ~/.bittensor/wallets.
+	WalletPath string
+	// HotkeyFile is the path to an unencrypted Bittensor hotkey JSON keyfile.
+	HotkeyFile string
+	// Receiver is the service hotkey SS58 used in X-Bittensor-Receiver. It
+	// defaults to DefaultServiceHotkey and is validated against the service
+	// document's publishers.
+	Receiver string
+	// ServiceDocumentURL is the gamma service document URL. It defaults to
+	// DefaultServiceDocumentURL.
+	ServiceDocumentURL string
+	// BalanceURL overrides the balance endpoint discovered from the service
+	// document.
+	BalanceURL string
 }
 
 // DefaultConfig returns production defaults. APIKey and Org are still resolved
@@ -34,6 +58,22 @@ func DefaultConfig() Config {
 }
 
 func (c Config) resolve() (Config, error) {
+	resolved, err := c.resolveFields()
+	if err != nil {
+		return Config{}, err
+	}
+	if resolved.APIKey == "" && resolved.Hotkey == "" && resolved.Wallet == "" && resolved.HotkeyFile == "" {
+		return Config{}, &ConfigError{
+			Message:   "API key is required. Provide it via Config.APIKey or set TARGON_API_KEY.",
+			ConfigKey: "api_key",
+		}
+	}
+	return resolved, nil
+}
+
+// resolveFields fills defaults and environment fallbacks without requiring a
+// credential, so New can validate options that supply a signer directly.
+func (c Config) resolveFields() (Config, error) {
 	if c.BaseURL == "" {
 		c.BaseURL = DefaultBaseURL
 	}
@@ -59,19 +99,52 @@ func (c Config) resolve() (Config, error) {
 	if key == "" {
 		key = getAPIKey(c.Profile)
 	}
-	if key == "" {
+	c.APIKey = key
+
+	c.Hotkey = strings.TrimSpace(c.Hotkey)
+	if c.Hotkey == "" {
+		c.Hotkey = strings.TrimSpace(os.Getenv(hotkeyEnv))
+	}
+	c.HotkeyScheme = strings.TrimSpace(c.HotkeyScheme)
+	if c.HotkeyScheme == "" {
+		c.HotkeyScheme = strings.TrimSpace(os.Getenv(hotkeySchemeEnv))
+	}
+	c.Wallet = strings.TrimSpace(c.Wallet)
+	if c.Wallet == "" {
+		c.Wallet = strings.TrimSpace(os.Getenv(walletEnv))
+	}
+	c.WalletPath = strings.TrimSpace(c.WalletPath)
+	if c.WalletPath == "" {
+		c.WalletPath = strings.TrimSpace(os.Getenv(walletPathEnv))
+	}
+	c.HotkeyFile = strings.TrimSpace(c.HotkeyFile)
+	if c.HotkeyFile == "" {
+		c.HotkeyFile = strings.TrimSpace(os.Getenv(hotkeyFileEnv))
+	}
+	c.Receiver = firstNonEmpty(c.Receiver, os.Getenv(serviceHotkeyEnv), os.Getenv(receiverEnv), DefaultServiceHotkey)
+	if err := ValidateSS58(c.Receiver); err != nil {
 		return Config{}, &ConfigError{
-			Message:   "API key is required. Provide it via Config.APIKey or set TARGON_API_KEY.",
-			ConfigKey: "api_key",
+			Message:   fmt.Sprintf("receiver hotkey %q is not a valid ss58 address: %v", c.Receiver, err),
+			ConfigKey: "receiver",
 		}
 	}
-	c.APIKey = key
+	c.ServiceDocumentURL = firstNonEmpty(c.ServiceDocumentURL, os.Getenv(serviceDocumentURLEnv), DefaultServiceDocumentURL)
+	c.BalanceURL = firstNonEmpty(c.BalanceURL, os.Getenv(balanceURLEnv))
 	c.Org = getOrg(c.Org, c.Profile)
 	c.UserAgent = strings.TrimSpace(c.UserAgent)
 	if c.UserAgent == "" {
 		c.UserAgent = fmt.Sprintf("targon-sdk-go/%s", Version)
 	}
 	return c, nil
+}
+
+func firstNonEmpty(values ...string) string {
+	for _, v := range values {
+		if trimmed := strings.TrimSpace(v); trimmed != "" {
+			return trimmed
+		}
+	}
+	return ""
 }
 
 // RequireOrg returns the configured organization slug.
@@ -86,10 +159,13 @@ func (c Config) RequireOrg() (string, error) {
 }
 
 func (c Config) headers() map[string]string {
-	return map[string]string{
-		"Authorization": "Bearer " + c.APIKey,
-		"Content-Type":  "application/json",
-		"Accept":        "application/json",
-		"User-Agent":    c.UserAgent,
+	headers := map[string]string{
+		"Content-Type": "application/json",
+		"Accept":       "application/json",
+		"User-Agent":   c.UserAgent,
 	}
+	if c.APIKey != "" {
+		headers["Authorization"] = "Bearer " + c.APIKey
+	}
+	return headers
 }

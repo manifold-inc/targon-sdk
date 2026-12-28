@@ -13,6 +13,16 @@ const (
 	orgEnv         = "TARGON_ORG"
 	defaultProfile = "default"
 	configFileName = "config.toml"
+
+	hotkeyEnv             = "TARGON_HOTKEY"
+	hotkeySchemeEnv       = "TARGON_HOTKEY_SCHEME"
+	walletEnv             = "TARGON_WALLET"
+	walletPathEnv         = "TARGON_WALLET_PATH"
+	hotkeyFileEnv         = "TARGON_HOTKEY_FILE"
+	serviceHotkeyEnv      = "TARGON_SERVICE_HOTKEY"
+	receiverEnv           = "TARGON_RECEIVER"
+	serviceDocumentURLEnv = "TARGON_SERVICE_DOCUMENT_URL"
+	balanceURLEnv         = "TARGON_BALANCE_URL"
 )
 
 type cliConfigFile struct {
