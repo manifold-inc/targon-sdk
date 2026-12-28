@@ -352,7 +352,7 @@ btcli wallet new-hotkey -H <HOTKEY_NAME>
 btcli gamma mint --netuid 4 --hotkey <HOTKEY_NAME> --amount-tao 10
 
 # Or deposit existing gamma from your coldkey's SN4 balance.
-btcli gamma deposit --netuid 4 --hotkey <HOTKEY_NAME> --amount-gamma 5
+btcli gamma deposit --netuid 4 --hotkey <HOTKEY_NAME> --all
 
 # Spend at Targon's SN4 service hotkey. The first spend creates the hotkey's
 # Targon account and credits $1 per gamma (usually within a couple of minutes).
