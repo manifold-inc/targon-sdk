@@ -1296,6 +1296,113 @@ describe("TargonClient hotkey mode", () => {
     assert.equal(header(noneInit.headers, BT_HEADER_SIGNATURE), undefined);
   });
 
+  it("never sends the Bearer API key to third-party balance hosts or injected origins", async () => {
+    const thirdPartyDoc = {
+      version: 1,
+      publishers: [{ netuid: 4, hotkey: alice.ss58Address }],
+      payments: [
+        {
+          type: "gamma",
+          signature: BTAUTH_PROTOCOL,
+          balance: "https://balances.thirdparty.test/balance",
+        },
+      ],
+    };
+    const fetch = mockFetch(
+      json(thirdPartyDoc),
+      json(fixtures.balance.full),
+      json(fixtures.balance.full),
+      json({ ok: true }),
+    );
+    const client = new TargonClient({
+      organization: "acme",
+      apiKey: "pat_secret",
+      gamma: {
+        signer: alice,
+        receiver: alice.ss58Address,
+        serviceDocumentUrl: "https://docs.thirdparty.test/gamma.json",
+      },
+      fetch,
+    });
+
+    // Third-party document + unsigned balance: no Authorization on either host.
+    await client.gamma!.balance({ hotkey: alice.ss58Address });
+    assert.equal(String(fetch.calls[0]![0]), "https://docs.thirdparty.test/gamma.json");
+    assert.equal(
+      String(fetch.calls[1]![0]),
+      `https://balances.thirdparty.test/balance?hotkey=${alice.ss58Address}`,
+    );
+    for (const call of fetch.calls) {
+      assert.equal(header((call[1] as RequestInit).headers, "Authorization"), undefined);
+    }
+
+    // Signed balance on the third-party host: signature only, still no Bearer.
+    await client.gamma!.balance({ signed: true });
+    assert.equal(
+      String(fetch.calls[2]![0]),
+      `https://balances.thirdparty.test/balance?hotkey=${alice.ss58Address}`,
+    );
+    const signedBalanceInit = fetch.calls[2]![1] as RequestInit;
+    assert.equal(header(signedBalanceInit.headers, "Authorization"), undefined);
+    assert.equal(header(signedBalanceInit.headers, BT_HEADER_RECEIVER), alice.ss58Address);
+    assert.equal(
+      header(signedBalanceInit.headers, BT_HEADER_SIGNATURE)?.startsWith("0x"),
+      true,
+    );
+
+    // The API-key client still sends Bearer on its own configured origin.
+    await client.request("GET", "/tha/v3/orgs/acme/workloads");
+    assert.equal(String(fetch.calls[3]![0]), "https://api.targon.com/tha/v3/orgs/acme/workloads");
+    assert.equal(
+      header((fetch.calls[3]![1] as RequestInit).headers, "Authorization"),
+      "Bearer pat_secret",
+    );
+
+    // Paths cannot escape the configured API origin; nothing is fetched.
+    const guardedFetch = mockFetch(json({ ok: true }));
+    const guarded = new TargonClient({
+      organization: "acme",
+      apiKey: "pat_secret",
+      fetch: guardedFetch,
+    });
+    assert.throws(() => guarded.absoluteUrl("https://evil.test/steal"), BtauthConfigError);
+    await assert.rejects(
+      guarded.request("GET", "https://evil.test/steal"),
+      BtauthConfigError,
+    );
+    assert.equal(guardedFetch.calls.length, 0);
+    // Userinfo/protocol-relative-looking paths stay on the API origin.
+    assert.equal(
+      guarded.absoluteUrl("@evil.test/steal"),
+      "https://api.targon.com/@evil.test/steal",
+    );
+    assert.equal(
+      guarded.absoluteUrl("//evil.test/steal"),
+      "https://api.targon.com//evil.test/steal",
+    );
+  });
+
+  it("signs by default when a signer is configured and no API key is set", async () => {
+    const fetch = mockFetch(json({ ok: true }));
+    const client = new TargonClient({
+      btauth: { signer: alice, receiver: bob.ss58Address },
+      fetch,
+    });
+    assert.equal(client.organization, alice.ss58Address);
+    await client.request("GET", "/tha/v3/me/balance");
+    const init = fetch.calls[0]![1] as RequestInit;
+    assert.equal(header(init.headers, "Authorization"), undefined);
+    assert.equal(header(init.headers, BT_HEADER_RECEIVER), bob.ss58Address);
+    assert.equal(
+      await verifySr25519(
+        (await signedCall(fetch.calls[0]!)).payload,
+        signatureOf(fetch.calls[0]!),
+        alice.ss58Address,
+      ),
+      true,
+    );
+  });
+
   it("inherits btauth signer and baseUrl when mounting gamma without overrides", async () => {
     const fetch = mockFetch(json({ ok: true }));
     const client = new TargonClient({

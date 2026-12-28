@@ -184,7 +184,30 @@ export class TargonClient {
     path: string,
     query?: Record<string, string | number | undefined>,
   ): URL {
-    const url = new URL(`${this.baseUrl}${path}`);
+    if (typeof path !== "string" || !path) {
+      throw new BtauthConfigError("path is required");
+    }
+    if (/^[a-z][a-z0-9+.-]*:/i.test(path)) {
+      throw new BtauthConfigError(
+        `absolute URLs are not allowed here; pass a path relative to baseUrl (got ${JSON.stringify(path)})`,
+      );
+    }
+    const base = new URL(this.baseUrl);
+    let url: URL;
+    try {
+      url = new URL(
+        `${this.baseUrl}${path.startsWith("/") ? "" : "/"}${path}`,
+      );
+    } catch {
+      throw new BtauthConfigError(`invalid request path ${JSON.stringify(path)}`);
+    }
+    // Never let a path change the target origin: the Bearer API key is only
+    // ever attached to requests on the configured API base origin.
+    if (url.origin !== base.origin) {
+      throw new BtauthConfigError(
+        `refusing to send requests to ${url.origin}; configured API base origin is ${base.origin}`,
+      );
+    }
     for (const [key, value] of Object.entries(query ?? {})) {
       if (value !== undefined) url.searchParams.set(key, String(value));
     }
@@ -192,7 +215,7 @@ export class TargonClient {
   }
 
   websocketUrl(path: string): string {
-    const url = new URL(`${this.baseUrl}${path}`);
+    const url = this.buildUrl(path);
     url.protocol = url.protocol === "http:" ? "ws:" : "wss:";
     return url.toString();
   }
