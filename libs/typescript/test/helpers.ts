@@ -8,7 +8,6 @@ import {
   BT_HEADER_NONCE,
   BT_HEADER_RECEIVER,
   BT_HEADER_SIGNATURE,
-  BT_HEADER_VERSION,
   formatBtauthPayload,
   hexToBytes,
   sha256Hex,
@@ -150,7 +149,3 @@ export function signatureOf(call: FetchCall): string {
   return signature;
 }
 
-export function assertVersionHeader(call: FetchCall, version = "1"): void {
-  const init = (call[1] ?? {}) as RequestInit;
-  assert.equal(header(init.headers, BT_HEADER_VERSION), version);
-}

@@ -2,6 +2,7 @@ import { resolveApiKey } from "./auth.js";
 import {
   DEFAULT_RECEIVER,
   MAX_SIGNED_BODY_BYTES,
+  formatMethod,
   signBtauthRequest,
   signWebSocketUpgrade,
   type BtauthHeaders,
@@ -87,8 +88,9 @@ export class TargonClient {
       );
     }
     this.authMode = authMode;
-    if (authMode === "btauth") {
-      const btauth = config.btauth;
+    const validateBtauth = (
+      btauth: BtauthClientConfig | undefined,
+    ): BtauthClientConfig => {
       if (!btauth || !btauth.signer) {
         throw new BtauthConfigError(
           'auth "btauth" requires btauth.signer (load one with loadHotkeySigner from @targon/sdk/btauth)',
@@ -108,12 +110,17 @@ export class TargonClient {
       if (typeof btauth.signer.sign !== "function") {
         throw new BtauthConfigError("btauth.signer.sign must be a function");
       }
+      return btauth;
+    };
+    if (authMode === "btauth") {
+      const btauth = validateBtauth(config.btauth);
       this.btauth = btauth;
       // Hotkey mode defaults the org slug to the signer SS58 as-is
       // (overridable; pending backend confirmation on slug case).
       this.organization =
         config.organization?.trim() || btauth.signer.ss58Address;
     } else {
+      if (config.btauth) this.btauth = validateBtauth(config.btauth);
       this.organization = (config.organization ?? "").trim();
       if (!this.organization) throw new Error("organization is required");
       if (authMode === "apiKey") {
@@ -242,6 +249,7 @@ export class TargonClient {
       );
     }
     const signed = authMode === "btauth";
+    const normalizedMethod = formatMethod(method);
     const url = this.buildUrl(path, options.query);
 
     let bodyBytes: Uint8Array = new Uint8Array(0);
@@ -292,7 +300,7 @@ export class TargonClient {
         }
       }
       const signedHeaders = await signBtauthRequest(btauth.signer, {
-        method,
+        method: normalizedMethod,
         target: url.pathname + url.search,
         body: bodyBytes,
         receiver: this.effectiveReceiver(options.receiver),
@@ -311,7 +319,7 @@ export class TargonClient {
 
     try {
       const response = await this.fetchImpl(url.toString(), {
-        method,
+        method: normalizedMethod,
         headers,
         body: fetchBody,
         signal: controller.signal,

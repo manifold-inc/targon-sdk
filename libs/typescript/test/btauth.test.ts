@@ -384,7 +384,11 @@ describe("createBtauthFetch", () => {
     const init = call[1]!;
     assert.equal(init.method, "POST");
     assert.equal(init.redirect, "manual");
-    assert.equal(init.body, body);
+    assert.deepEqual(
+      init.body,
+      new TextEncoder().encode(body),
+      "signed fetch sends the exact buffered body bytes",
+    );
     assert.equal(header(init.headers, "Authorization"), "Bearer keep-me");
     assert.equal(header(init.headers, BT_HEADER_VERSION), "1");
     assert.equal(header(init.headers, BT_HEADER_HOTKEY), aliceSr.ss58Address);
@@ -414,26 +418,99 @@ describe("createBtauthFetch", () => {
     );
   });
 
-  it("signs Request inputs and rejects FormData", async () => {
-    const baseFetch = mockFetch(json({ ok: true }));
+  it("signs bodyless GET and HEAD Request inputs without sending a body", async () => {
+    const baseFetch = mockFetch(json({ ok: true }), json({ ok: true }));
+    const strictFetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const method = String(init?.method ?? "GET").toUpperCase();
+      if (
+        (method === "GET" || method === "HEAD") &&
+        init?.body !== undefined &&
+        init?.body !== null
+      ) {
+        throw new TypeError(`Request with ${method} method cannot have body.`);
+      }
+      return baseFetch(input, init);
+    }) as typeof fetch;
+    const signedFetch = createBtauthFetch({
+      signer: aliceSr,
+      receiver: bobSr.ss58Address,
+      fetch: strictFetch,
+    });
+    await signedFetch(new Request("https://example.test/me/balance"));
+    await signedFetch(new Request("https://example.test/me/balance", { method: "HEAD" }));
+    assert.equal(baseFetch.calls.length, 2);
+    for (const [index, call] of baseFetch.calls.entries()) {
+      const init = call[1] as RequestInit;
+      const rebuilt = await signedCall(call);
+      assert.equal("body" in init, false);
+      assert.equal(rebuilt.method, index === 0 ? "GET" : "HEAD");
+      assert.equal(rebuilt.target, "/me/balance");
+      assert.equal(rebuilt.bodyBytes.byteLength, 0);
+      assert.ok(rebuilt.payload.includes(EMPTY_SHA256));
+      assert.equal(
+        await verifySr25519(
+          rebuilt.payload,
+          header(init.headers, BT_HEADER_SIGNATURE)!,
+          aliceSr.ss58Address,
+        ),
+        true,
+      );
+    }
+  });
+
+  it("signs Request inputs, preserves metadata and init header overrides, and rejects FormData", async () => {
+    const baseFetch = mockFetch(json({ ok: true }), json({ ok: true }));
     const signedFetch = createBtauthFetch({
       signer: aliceSr,
       receiver: bobSr.ss58Address,
       fetch: baseFetch,
     });
+    const controller = new AbortController();
     const request = new Request("https://example.test/generate?stream=false", {
       method: "POST",
       body: '{"prompt": "hello"}',
+      headers: { "X-From-Request": "yes" },
+      signal: controller.signal,
     });
     await signedFetch(request);
     const call = baseFetch.calls[0]!;
+    const init = call[1] as RequestInit;
+    assert.equal(header(init.headers, "X-From-Request"), "yes");
+    assert.equal(header(init.headers, "Content-Type"), "text/plain;charset=UTF-8");
+    assert.equal(init.credentials, request.credentials);
+    assert.ok(init.signal instanceof AbortSignal);
+    assert.equal(init.signal?.aborted, false);
+    controller.abort();
+    assert.equal(init.signal?.aborted, true);
     const rebuilt = await signedCall(call);
     assert.equal(rebuilt.target, "/generate?stream=false");
     assert.equal(new TextDecoder().decode(rebuilt.bodyBytes), '{"prompt": "hello"}');
     assert.equal(
       await verifySr25519(
         rebuilt.payload,
-        header((call[1] as RequestInit).headers, BT_HEADER_SIGNATURE)!,
+        header(init.headers, BT_HEADER_SIGNATURE)!,
+        aliceSr.ss58Address,
+      ),
+      true,
+    );
+
+    // Init headers override Request headers per the Fetch Request constructor.
+    const override = new Request("https://example.test/generate", {
+      method: "POST",
+      body: "override",
+      headers: { "X-From-Request": "yes", "X-Override": "old" },
+    });
+    await signedFetch(override, {
+      headers: { "X-From-Init": "yes", "X-Override": "new" },
+    });
+    const overrideInit = baseFetch.calls[1]![1] as RequestInit;
+    assert.equal(header(overrideInit.headers, "X-From-Init"), "yes");
+    assert.equal(header(overrideInit.headers, "X-Override"), "new");
+    assert.equal(header(overrideInit.headers, "X-From-Request"), undefined);
+    assert.equal(
+      await verifySr25519(
+        (await signedCall(baseFetch.calls[1]!)).payload,
+        header(overrideInit.headers, BT_HEADER_SIGNATURE)!,
         aliceSr.ss58Address,
       ),
       true,

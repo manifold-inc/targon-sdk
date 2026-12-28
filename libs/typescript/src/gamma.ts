@@ -6,7 +6,6 @@ import {
   DEFAULT_SERVICE_DOCUMENT_URL,
   MAX_SERVICE_DOCUMENT_BYTES,
   MAX_SIGNED_BODY_BYTES,
-  bytesToHex,
   signBtauthRequest,
   signWebSocketUpgrade,
   type BtauthHeaders,
@@ -128,7 +127,7 @@ export interface GammaConfig {
   requestTimeoutMs?: number;
   sha256Hex?: (data: Uint8Array) => Promise<string> | string;
   nonce?: () => bigint | string;
-  /** Sign requests by default; default true. */
+  /** Sign `request()` calls by default; default true. `balance()` defaults to unsigned (pass `signed: true`). */
   signRequests?: boolean;
 }
 
@@ -175,8 +174,6 @@ export interface ResolvedGammaPayment {
 export interface GammaWebSocketOptions {
   receiver?: string | null;
   nonceNs?: bigint | string;
-  signal?: AbortSignal;
-  timeoutMs?: number;
 }
 
 const KEY_SOURCE_KEYS = [
@@ -504,11 +501,13 @@ export class GammaClient {
 
   /** GET <balance>?hotkey=<ss58>; public by default, signed when `signed: true`. */
   async balance(options: GammaBalanceOptions = {}): Promise<GammaBalance> {
-    const signer = await this.ensureSigner();
-    const hotkey = options.hotkey ?? signer.ss58Address;
-    if (!hotkey) throw new BtauthConfigError("hotkey is required");
     const signed = options.signed ?? false;
-    if (signed && hotkey !== signer.ss58Address) {
+    // Public lookups with an explicit hotkey must not force lazy key loading.
+    const signer =
+      signed || options.hotkey === undefined ? await this.ensureSigner() : undefined;
+    const hotkey = options.hotkey ?? signer!.ss58Address;
+    if (!hotkey) throw new BtauthConfigError("hotkey is required");
+    if (signed && signer && hotkey !== signer.ss58Address) {
       throw new BtauthConfigError(
         "signed balance requests must query the signer's own hotkey (Targon rejects mismatched ?hotkey= with 400 INVALID_QUERY_PARAM)",
       );
@@ -711,6 +710,19 @@ export class GammaClient {
         throw new ServiceDocumentError(`service document is not valid JSON: ${message}`);
       }
       const document = parseServiceDocument(raw, url);
+      const gammaPayment = document.payments?.find((entry) => entry.type === "gamma");
+      if (gammaPayment) {
+        if ((document.publishers ?? []).length === 0) {
+          throw new ServiceDocumentError(
+            "service document has a gamma payment but no publishers",
+          );
+        }
+        if (gammaPayment.signature === BTAUTH_PROTOCOL && !gammaPayment.balance?.trim()) {
+          throw new ServiceDocumentError(
+            'gamma payment "btauth/1" requires a balance URL',
+          );
+        }
+      }
       const effectiveReceiver = this.configuredReceiver ??
         (this.isDefaultServiceDocumentUrl() ? DEFAULT_RECEIVER : undefined);
       if (effectiveReceiver && document.publishers !== undefined) {
@@ -905,5 +917,3 @@ function assertSignerShape(signer: BtauthSigner): void {
 export function createGammaClient(config: GammaConfig): GammaClient {
   return new GammaClient(config);
 }
-
-export { bytesToHex };

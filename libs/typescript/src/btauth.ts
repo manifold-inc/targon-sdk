@@ -236,15 +236,6 @@ export function hexToBytes(hex: string): Uint8Array {
   return out;
 }
 
-function timingSafeEqualHex(a: string, b: string): boolean {
-  if (a.length !== b.length) return false;
-  let diff = 0;
-  for (let index = 0; index < a.length; index++) {
-    diff |= a.charCodeAt(index) ^ b.charCodeAt(index);
-  }
-  return diff === 0;
-}
-
 /** Lowercase hex sha256 of raw bytes (WebCrypto first, node:crypto fallback for Node 18). */
 export async function sha256Hex(data: Uint8Array): Promise<string> {
   if (!(data instanceof Uint8Array)) {
@@ -383,7 +374,3 @@ export async function signWebSocketUpgrade(
   });
 }
 
-/** Returns true when two lowercase-hex digests match (constant-time comparison). */
-export function hexDigestEqual(left: string, right: string): boolean {
-  return timingSafeEqualHex(left, right);
-}

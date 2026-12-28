@@ -15,6 +15,7 @@ import {
   DEFAULT_RECEIVER,
   DEFAULT_SERVICE_DOCUMENT_URL,
   GammaClient,
+  HotkeyLoadError,
   InsufficientBalanceError,
   PayloadTooLargeError,
   SandboxUnavailableError,
@@ -267,6 +268,18 @@ describe("service document parsing and validation", () => {
   });
 
   it("rejects invalid gamma documents", async () => {
+    // Structural document errors surface at serviceDocument(); unsupported
+    // payment signatures surface at resolveGammaPayment().
+    for (const [doc, pattern] of [
+      [fixtures.invalidNoPublishers, /no publishers/],
+      [fixtures.invalidMissingBalance, /balance/],
+    ] as [Record<string, unknown>, RegExp][]) {
+      const client = gamma(mockFetch(json(doc)), {
+        receiver: DEFAULT_RECEIVER,
+        serviceDocumentUrl: "https://example.com/gamma.json",
+      });
+      await assert.rejects(client.serviceDocument(), pattern);
+    }
     const cases: [Record<string, unknown>, RegExp][] = [
       [fixtures.invalidNoPublishers, /no publishers/],
       [fixtures.invalidMissingBtauth, /signature|not supported/],
@@ -441,6 +454,38 @@ describe("GammaClient signed requests", () => {
     assert.equal(new TextDecoder().decode(rawTextCall.bodyBytes), '{"manual":  true}');
     assert.equal(
       await verifySr25519(rawTextCall.payload, signatureOf(fetch.calls[3]!), alice.ss58Address),
+      true,
+    );
+  });
+
+  it("normalizes lowercase methods once for both signing and the wire", async () => {
+    const fetch = mockFetch(json({ ok: true }), json({ ok: true }));
+    const client = gamma(fetch, { baseUrl: "https://example.test" });
+    await client.request("patch", "/generate", { body: { x: 1 } });
+    const gammaInit = fetch.calls[0]![1] as RequestInit;
+    assert.equal(gammaInit.method, "PATCH");
+    const gammaCall = await signedCall(fetch.calls[0]!);
+    assert.equal(gammaCall.payload.split("\n")[2], "PATCH");
+    assert.equal(
+      await verifySr25519(gammaCall.payload, signatureOf(fetch.calls[0]!), alice.ss58Address),
+      true,
+    );
+
+    const targonFetch = mockFetch(json({ ok: true }));
+    const targon = new TargonClient({
+      organization: "acme",
+      auth: "btauth",
+      btauth: { signer: alice, receiver: bob.ss58Address },
+      fetch: targonFetch,
+    });
+    await targon.request("patch", "/tha/v3/orgs/acme/workloads/wrk-1");
+    const init = targonFetch.calls[0]![1] as RequestInit;
+    assert.equal(init.method, "PATCH");
+    const call = await signedCall(targonFetch.calls[0]!);
+    assert.equal(call.method, "PATCH");
+    assert.equal(call.payload.split("\n")[2], "PATCH");
+    assert.equal(
+      await verifySr25519(call.payload, signatureOf(targonFetch.calls[0]!), alice.ss58Address),
       true,
     );
   });
@@ -694,6 +739,18 @@ describe("GammaClient balance", () => {
       BtauthConfigError,
     );
     assert.equal(mismatch.calls.length, 0);
+  });
+
+  it("does not load lazy key sources for unsigned balance lookups with an explicit hotkey", async () => {
+    const fetch = mockFetch(json(fixtures.balance.full));
+    const client = new GammaClient({
+      keyfile: "/nonexistent/hotkey",
+      balanceUrl: "https://api.targon.com/tha/v3/me/balance",
+      fetch,
+    });
+    assert.deepEqual(await client.balance({ hotkey: bob.ss58Address }), fixtures.balance.full);
+    assert.equal(fetch.calls.length, 1);
+    await assert.rejects(client.balance({ signed: true }), HotkeyLoadError);
   });
 
   it("resolves the balance URL from the service document when not overridden", async () => {
@@ -1024,6 +1081,34 @@ describe("TargonClient hotkey mode", () => {
     const secondInit = dualFetch.calls[1]![1] as RequestInit;
     assert.equal(header(secondInit.headers, "Authorization"), "Bearer pat_secret");
     assert.equal(header(secondInit.headers, BT_HEADER_SIGNATURE), undefined);
+
+    // btauth config is preserved even when the default mode is explicit apiKey.
+    const apiDefaultFetch = mockFetch(json({ one: 1 }), json({ two: 2 }));
+    const apiDefault = new TargonClient({
+      organization: "acme",
+      apiKey: "pat_secret",
+      auth: "apiKey",
+      btauth: { signer: alice, receiver: bob.ss58Address },
+      fetch: apiDefaultFetch,
+    });
+    await apiDefault.request("GET", "/tha/v3/orgs/acme/one");
+    assert.equal(
+      header((apiDefaultFetch.calls[0]![1] as RequestInit).headers, "Authorization"),
+      "Bearer pat_secret",
+    );
+    await apiDefault.request("GET", "/tha/v3/orgs/acme/two", { auth: "btauth" });
+    const btauthInit = apiDefaultFetch.calls[1]![1] as RequestInit;
+    assert.equal(header(btauthInit.headers, "Authorization"), undefined);
+    assert.equal(header(btauthInit.headers, BT_HEADER_SIGNATURE)?.startsWith("0x"), true);
+    assert.equal(header(btauthInit.headers, BT_HEADER_RECEIVER), bob.ss58Address);
+    assert.equal(
+      await verifySr25519(
+        (await signedCall(apiDefaultFetch.calls[1]!)).payload,
+        signatureOf(apiDefaultFetch.calls[1]!),
+        alice.ss58Address,
+      ),
+      true,
+    );
 
     const noneFetch = mockFetch(json({ ok: true }));
     await new TargonClient({

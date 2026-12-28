@@ -49,7 +49,6 @@ export {
   formatBtauthPayload,
   formatMethod,
   formatNonce,
-  hexDigestEqual,
   hexToBytes,
   sha256Hex,
   signBtauthRequest,

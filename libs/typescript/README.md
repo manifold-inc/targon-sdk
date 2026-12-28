@@ -228,7 +228,8 @@ package. Configuration accepts a prebuilt `signer` or exactly one key source
 - `serviceDocumentUrl`: default
   `https://targon.com/bittensor/gamma.json`
 - `balanceUrl`, `netuid`, `fetch`, `requestTimeoutMs`, `nonce`, `sha256Hex`
-- `signRequests`: sign requests by default (`true`)
+- `signRequests`: sign `request()` calls by default (`true`); `balance()`
+  defaults to an unsigned public GET (pass `signed: true` to sign it)
 
 ```ts
 import { GammaClient } from "@targon/sdk";
@@ -242,7 +243,7 @@ const balance = await gamma.balance(); // public GET by default
 const hotkey = gamma.hotkey;
 const me = await gamma.request<{ remaining_usd?: string }>(
   "GET",
-  "/me/balance",
+  "/tha/v3/me/balance",
   { query: { hotkey } },
 );
 ```
