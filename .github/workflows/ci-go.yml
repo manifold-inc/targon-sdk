@@ -4,10 +4,12 @@ on:
   push:
     paths:
       - "libs/go/**"
+      - "fixtures/**"
       - ".github/workflows/ci-go.yml"
   pull_request:
     paths:
       - "libs/go/**"
+      - "fixtures/**"
       - ".github/workflows/ci-go.yml"
 
 permissions:
