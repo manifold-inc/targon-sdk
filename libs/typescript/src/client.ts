@@ -1,5 +1,14 @@
 import { resolveApiKey } from "./auth.js";
-import { apiError, type ApiErrorBody } from "./errors.js";
+import {
+  DEFAULT_RECEIVER,
+  MAX_SIGNED_BODY_BYTES,
+  signBtauthRequest,
+  signWebSocketUpgrade,
+  type BtauthHeaders,
+  type BtauthSigner,
+} from "./btauth.js";
+import { BtauthConfigError, TargonApiError, apiError, type ApiErrorBody } from "./errors.js";
+import { GammaClient, type GammaConfig } from "./gamma.js";
 import { SandboxesService } from "./sandboxes.js";
 import { SandboxTemplatesService } from "./templates.js";
 
@@ -7,35 +16,104 @@ export const DEFAULT_BASE_URL = "https://api.targon.com";
 export const API_VERSION = "/tha/v3";
 export const DEFAULT_REQUEST_TIMEOUT_MS = 30_000;
 
+export type TargonAuthMode = "apiKey" | "btauth" | "none";
+
+export interface BtauthClientConfig {
+  signer: BtauthSigner;
+  /** Receiver/service hotkey; undefined uses DEFAULT_RECEIVER, null sends an unbound request. */
+  receiver?: string | null;
+  nonce?: () => bigint | string;
+  sha256Hex?: (data: Uint8Array) => Promise<string> | string;
+}
+
 export interface TargonClientConfig {
-  organization: string;
+  /** Required unless auth is "btauth" (defaults to the signer SS58 as-is). */
+  organization?: string;
   apiKey?: string;
   baseUrl?: string;
   fetch?: typeof fetch;
   requestTimeoutMs?: number;
+  /** Default "btauth" when btauth config is present, otherwise "apiKey". */
+  auth?: TargonAuthMode;
+  btauth?: BtauthClientConfig;
+  /** Optional mounted gamma namespace (service document, balance, signed requests). */
+  gamma?: GammaConfig;
 }
 
-interface RequestOptions {
+export interface TargonRequestOptions {
   body?: unknown;
+  rawBody?: Uint8Array;
+  contentType?: string;
   query?: Record<string, string | number | undefined>;
   signal?: AbortSignal;
   timeoutMs?: number;
   workloadUID?: string;
+  auth?: TargonAuthMode;
+  /** Per-request receiver override for btauth mode; null sends an unbound request. */
+  receiver?: string | null;
+  headers?: Record<string, string>;
+}
+
+export interface TargonSignedHeadersOptions {
+  body?: Uint8Array;
+  query?: Record<string, string | number | undefined>;
+  receiver?: string | null;
 }
 
 export class TargonClient {
   readonly organization: string;
   readonly sandboxes: SandboxesService;
   readonly sandboxTemplates: SandboxTemplatesService;
-  private readonly apiKey: string;
+  readonly gamma?: GammaClient;
+  private readonly apiKey?: string;
+  private readonly authMode: TargonAuthMode;
+  private readonly btauth?: BtauthClientConfig;
   private readonly baseUrl: string;
   private readonly fetchImpl: typeof fetch;
   private readonly requestTimeoutMs: number;
 
   constructor(config: TargonClientConfig) {
-    this.organization = config.organization.trim();
-    if (!this.organization) throw new Error("organization is required");
-    this.apiKey = resolveApiKey(config.apiKey);
+    const authMode: TargonAuthMode =
+      config.auth ?? (config.btauth ? "btauth" : "apiKey");
+    if (authMode !== "apiKey" && authMode !== "btauth" && authMode !== "none") {
+      throw new BtauthConfigError(
+        `auth must be "apiKey", "btauth", or "none" (got ${JSON.stringify(authMode)})`,
+      );
+    }
+    this.authMode = authMode;
+    if (authMode === "btauth") {
+      const btauth = config.btauth;
+      if (!btauth || !btauth.signer) {
+        throw new BtauthConfigError(
+          'auth "btauth" requires btauth.signer (load one with loadHotkeySigner from @targon/sdk/btauth)',
+        );
+      }
+      if (
+        typeof btauth.signer.ss58Address !== "string" ||
+        !btauth.signer.ss58Address.trim()
+      ) {
+        throw new BtauthConfigError("btauth.signer.ss58Address must be a non-empty ss58 address");
+      }
+      if (btauth.signer.scheme !== "sr25519" && btauth.signer.scheme !== "ed25519") {
+        throw new BtauthConfigError(
+          `unsupported signer scheme ${JSON.stringify(btauth.signer.scheme)}; expected sr25519 or ed25519`,
+        );
+      }
+      if (typeof btauth.signer.sign !== "function") {
+        throw new BtauthConfigError("btauth.signer.sign must be a function");
+      }
+      this.btauth = btauth;
+      // Hotkey mode defaults the org slug to the signer SS58 as-is
+      // (overridable; pending backend confirmation on slug case).
+      this.organization =
+        config.organization?.trim() || btauth.signer.ss58Address;
+    } else {
+      this.organization = (config.organization ?? "").trim();
+      if (!this.organization) throw new Error("organization is required");
+      if (authMode === "apiKey") {
+        this.apiKey = resolveApiKey(config.apiKey);
+      }
+    }
     this.baseUrl = (config.baseUrl ?? DEFAULT_BASE_URL).replace(/\/+$/, "");
     this.fetchImpl = config.fetch ?? globalThis.fetch;
     if (typeof this.fetchImpl !== "function") {
@@ -47,6 +125,13 @@ export class TargonClient {
     }
     this.sandboxTemplates = new SandboxTemplatesService(this);
     this.sandboxes = new SandboxesService(this, this.sandboxTemplates);
+    if (config.gamma) {
+      this.gamma = new GammaClient({
+        fetch: config.fetch,
+        requestTimeoutMs: config.requestTimeoutMs,
+        ...config.gamma,
+      });
+    }
   }
 
   orgPath(path: string): string {
@@ -57,11 +142,18 @@ export class TargonClient {
     path: string,
     query?: Record<string, string | number | undefined>,
   ): string {
+    return this.buildUrl(path, query).toString();
+  }
+
+  private buildUrl(
+    path: string,
+    query?: Record<string, string | number | undefined>,
+  ): URL {
     const url = new URL(`${this.baseUrl}${path}`);
     for (const [key, value] of Object.entries(query ?? {})) {
       if (value !== undefined) url.searchParams.set(key, String(value));
     }
-    return url.toString();
+    return url;
   }
 
   websocketUrl(path: string): string {
@@ -70,11 +162,126 @@ export class TargonClient {
     return url.toString();
   }
 
+  private effectiveReceiver(receiver?: string | null): string | null {
+    if (receiver !== undefined) return receiver;
+    if (!this.btauth) return null;
+    return this.btauth.receiver !== undefined
+      ? this.btauth.receiver
+      : DEFAULT_RECEIVER;
+  }
+
+  private assertBtauth(): BtauthClientConfig {
+    if (!this.btauth) {
+      throw new BtauthConfigError(
+        'btauth signing requires auth "btauth" with a configured signer',
+      );
+    }
+    return this.btauth;
+  }
+
+  /** Builds signed btauth/1 headers for an arbitrary method/path without sending. */
+  async signedHeaders(
+    method: string,
+    path: string,
+    options: TargonSignedHeadersOptions = {},
+  ): Promise<BtauthHeaders> {
+    const btauth = this.assertBtauth();
+    const url = this.buildUrl(path, options.query);
+    return signBtauthRequest(btauth.signer, {
+      method,
+      target: url.pathname + url.search,
+      body: options.body,
+      receiver: this.effectiveReceiver(options.receiver),
+      nonce: btauth.nonce,
+      sha256Hex: btauth.sha256Hex,
+    });
+  }
+
+  /**
+   * EXPERIMENTAL: btauth/1 headers for a WebSocket upgrade request (GET, empty
+   * body, target = url.pathname + url.search). Whether the service accepts
+   * btauth/1 on WebSocket upgrades is unconfirmed by the backend; pass these
+   * to a header-capable WebSocket client (e.g. `ws` with `{ headers }`).
+   */
+  async webSocketHeaders(
+    url: string | URL,
+    options: { receiver?: string | null; nonceNs?: bigint | string } = {},
+  ): Promise<BtauthHeaders> {
+    const btauth = this.assertBtauth();
+    return signWebSocketUpgrade(btauth.signer, url, {
+      receiver: this.effectiveReceiver(options.receiver),
+      nonceNs: options.nonceNs,
+      nonce: btauth.nonce,
+      sha256Hex: btauth.sha256Hex,
+    });
+  }
+
   async request<T>(
     method: string,
     path: string,
-    options: RequestOptions = {},
+    options: TargonRequestOptions = {},
   ): Promise<T> {
+    if (options.body !== undefined && options.rawBody !== undefined) {
+      throw new TypeError("provide either body or rawBody, not both");
+    }
+    const authMode = options.auth ?? this.authMode;
+    if (authMode !== "apiKey" && authMode !== "btauth" && authMode !== "none") {
+      throw new BtauthConfigError(
+        `auth must be "apiKey", "btauth", or "none" (got ${JSON.stringify(authMode)})`,
+      );
+    }
+    const signed = authMode === "btauth";
+    const url = this.buildUrl(path, options.query);
+
+    let bodyBytes: Uint8Array = new Uint8Array(0);
+    let fetchBody: BodyInit | undefined;
+    let contentType = options.contentType;
+    if (options.rawBody !== undefined) {
+      if (!(options.rawBody instanceof Uint8Array)) {
+        throw new TypeError("rawBody must be a Uint8Array");
+      }
+      bodyBytes = options.rawBody;
+      fetchBody = options.rawBody as unknown as BodyInit;
+      contentType ??= "application/octet-stream";
+    } else if (options.body !== undefined) {
+      const text = JSON.stringify(options.body);
+      bodyBytes = new TextEncoder().encode(text);
+      fetchBody = text;
+      contentType ??= "application/json";
+    }
+
+    const headers: Record<string, string> = { Accept: "application/json" };
+    if (contentType !== undefined) headers["Content-Type"] = contentType;
+    if (authMode === "apiKey") {
+      headers.Authorization = `Bearer ${this.apiKey}`;
+    }
+    for (const [key, value] of Object.entries(options.headers ?? {})) {
+      headers[key] = value;
+    }
+    if (signed) {
+      if (bodyBytes.byteLength > MAX_SIGNED_BODY_BYTES) {
+        throw new TargonApiError(
+          413,
+          `request body exceeds the 1 MiB signed request limit (${bodyBytes.byteLength} bytes)`,
+          "REQUEST_BODY_TOO_LARGE",
+          options.workloadUID,
+        );
+      }
+      const btauth = this.assertBtauth();
+      for (const key of Object.keys(headers)) {
+        if (key.toLowerCase().startsWith("x-bittensor-")) delete headers[key];
+      }
+      const signedHeaders = await signBtauthRequest(btauth.signer, {
+        method,
+        target: url.pathname + url.search,
+        body: bodyBytes,
+        receiver: this.effectiveReceiver(options.receiver),
+        nonce: btauth.nonce,
+        sha256Hex: btauth.sha256Hex,
+      });
+      Object.assign(headers, signedHeaders);
+    }
+
     const controller = new AbortController();
     const timeoutMs = options.timeoutMs ?? this.requestTimeoutMs;
     const timeout = setTimeout(() => controller.abort(), timeoutMs);
@@ -83,17 +290,22 @@ export class TargonClient {
     options.signal?.addEventListener("abort", abort, { once: true });
 
     try {
-      const response = await this.fetchImpl(this.absoluteUrl(path, options.query), {
+      const response = await this.fetchImpl(url.toString(), {
         method,
-        headers: {
-          Authorization: `Bearer ${this.apiKey}`,
-          Accept: "application/json",
-          ...(options.body === undefined ? {} : { "Content-Type": "application/json" }),
-        },
-        body: options.body === undefined ? undefined : JSON.stringify(options.body),
+        headers,
+        body: fetchBody,
         signal: controller.signal,
+        ...(signed ? { redirect: "manual" as const } : {}),
       });
 
+      if (signed && (response.type === "opaqueredirect" || response.status === 0)) {
+        throw new TargonApiError(
+          0,
+          "Signed request was redirected (opaque redirect); btauth/1 requests are not followed across redirects",
+          "REDIRECT_NOT_ALLOWED",
+          options.workloadUID,
+        );
+      }
       if (!response.ok) {
         let body: ApiErrorBody = {};
         const rawBody = await response.text();
@@ -109,6 +321,7 @@ export class TargonClient {
           body,
           `Targon API request failed with status ${response.status}`,
           options.workloadUID,
+          { btauth: signed },
         );
       }
       if (response.status === 204) return undefined as T;

@@ -16,6 +16,14 @@
     ".": {
       "types": "./dist/index.d.ts",
       "import": "./dist/index.js"
+    },
+    "./btauth": {
+      "types": "./dist/btauth-keys.d.ts",
+      "import": "./dist/btauth-keys.js"
+    },
+    "./gamma": {
+      "types": "./dist/gamma.d.ts",
+      "import": "./dist/gamma.js"
     }
   },
   "files": [
@@ -36,7 +44,21 @@
     "type": "git",
     "url": "https://github.com/manifold-inc/targon-sdk"
   },
+  "peerDependencies": {
+    "@polkadot/keyring": "14.0.3",
+    "@polkadot/util-crypto": "14.0.3"
+  },
+  "peerDependenciesMeta": {
+    "@polkadot/keyring": {
+      "optional": true
+    },
+    "@polkadot/util-crypto": {
+      "optional": true
+    }
+  },
   "devDependencies": {
+    "@polkadot/keyring": "14.0.3",
+    "@polkadot/util-crypto": "14.0.3",
     "@types/node": "^24.0.0",
     "tsx": "^4.23.15",
     "typescript": "^5.5.0"

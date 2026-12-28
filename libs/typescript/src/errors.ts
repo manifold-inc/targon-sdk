@@ -24,12 +24,29 @@ export class TerminalLimitError extends TargonApiError {}
 export class AccessTicketError extends TargonApiError {}
 export class PayloadTooLargeError extends TargonApiError {}
 export class GatewayError extends TargonApiError {}
+/** HTTP 402 from a gamma-paid service: the service did no work; do not retry. */
+export class InsufficientBalanceError extends TargonApiError {}
+/** HTTP 401 on a btauth-signed request (malformed, stale, replayed, wrong receiver, bad signature). */
+export class BtauthAuthError extends TargonApiError {}
+
+/** Client-side btauth/1 configuration, signing, key-loading, or document failures. */
+export class BtauthError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = new.target.name;
+  }
+}
+export class BtauthConfigError extends BtauthError {}
+export class UnsupportedCryptoTypeError extends BtauthError {}
+export class HotkeyLoadError extends BtauthError {}
+export class ServiceDocumentError extends BtauthError {}
 
 export function apiError(
   status: number,
   body: ApiErrorBody,
   fallback: string,
   workloadUID?: string,
+  options?: { btauth?: boolean },
 ): TargonApiError {
   const message = body.error || fallback;
   const reason = body.reason;
@@ -40,6 +57,7 @@ export function apiError(
     workloadUID,
   ];
 
+  if (status === 402) return new InsufficientBalanceError(...args);
   if (status === 413 || reason === "WORKLOAD_SANDBOX_PAYLOAD_TOO_LARGE") {
     return new PayloadTooLargeError(...args);
   }
@@ -68,6 +86,9 @@ export function apiError(
   }
   if (status === 401 && reason?.includes("TICKET")) {
     return new AccessTicketError(...args);
+  }
+  if (status === 401 && options?.btauth) {
+    return new BtauthAuthError(...args);
   }
   return new TargonApiError(...args);
 }
