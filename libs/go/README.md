@@ -242,8 +242,8 @@ Defaults (overridable via `Config` fields, options, or environment variables):
 ### Hotkey mode
 
 Configure a hotkey instead of an API key. Hotkey-only clients sign API
-requests with `btauth/1` and omit `Authorization` (service-document fetches
-stay unsigned):
+requests with `btauth/1` by default (no opt-in flag) and omit `Authorization`
+(service-document fetches stay unsigned):
 
 ```go
 client, err := targon.New(targon.Config{}, targon.WithHotkeyURI("//Alice"))
@@ -275,7 +275,13 @@ err = client.Gamma.DoSigned(ctx, http.MethodPost, "/tha/v3/orgs/acme/workloads",
 - **Auth precedence:** an API key always takes precedence for regular API
   calls when both an API key and a hotkey are configured (hotkey mode requires
   no API key); `Gamma.DoSigned`/`Balance` always sign with the hotkey signer,
-  and signed requests never carry `Authorization`.
+  and signed requests never carry `Authorization`. When only a hotkey is
+  configured, requests are signed by default without an opt-in flag.
+- **Bearer origin guard:** the API key is only sent as `Authorization: Bearer
+  …` to the configured `BaseURL` origin (scheme, host, and port). Requests to
+  any other origin — including a `BalanceURL` or balance URL taken from the
+  service document, a service-document host, or a cross-origin redirect target
+  — never receive `Authorization`.
 - **Receiver:** by default the SDK trusts the pinned Targon receiver
   `5ERJLYPFSqWb7pv2NF64AnGjz5dL6DmJrsQ9WjiWy7ANrsJ8` without fetching
   `gamma.json`. This applies to every signed request: regular API calls from a

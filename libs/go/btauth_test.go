@@ -1025,3 +1025,220 @@ func TestSignedWebSocketUpgradeRedirectNotFollowed(t *testing.T) {
 		t.Fatalf("signed upgrade redirect was followed: %d", followed.Load())
 	}
 }
+
+func TestAuthOriginTransportOnlyForwardsBearerToBaseOrigin(t *testing.T) {
+	var gotAuth string
+	base := roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		gotAuth = req.Header.Get("Authorization")
+		return &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     http.Header{"Content-Type": []string{"application/json"}},
+			Body:       io.NopCloser(strings.NewReader(`{}`)),
+			Request:    req,
+		}, nil
+	})
+	rt := newAuthOriginTransport(base, "https://api.targon.com/v1")
+	cases := []struct {
+		name   string
+		target string
+		want   string
+	}{
+		{"same origin", "https://api.targon.com/tha/v3/orgs/x/projects", "Bearer secret"},
+		{"same origin default port", "https://api.targon.com:443/tha/v3/orgs/x/projects", "Bearer secret"},
+		{"different host", "https://balance.example.com/balance", ""},
+		{"subdomain of base host", "https://evil.api.targon.com/balance", ""},
+		{"different scheme", "http://api.targon.com/balance", ""},
+		{"different port", "https://api.targon.com:8443/balance", ""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			gotAuth = ""
+			req, err := http.NewRequest(http.MethodGet, tc.target, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			req.Header.Set("Authorization", "Bearer secret")
+			resp, err := rt.RoundTrip(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_ = resp.Body.Close()
+			if gotAuth != tc.want {
+				t.Fatalf("Authorization: got %q want %q", gotAuth, tc.want)
+			}
+			if req.Header.Get("Authorization") != "Bearer secret" {
+				t.Fatal("guard mutated the caller's request headers")
+			}
+		})
+	}
+
+	t.Run("non-canonical header key is stripped", func(t *testing.T) {
+		gotAuth = ""
+		req, err := http.NewRequest(http.MethodGet, "https://balance.example.com/balance", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header["authorization"] = []string{"Bearer secret"}
+		resp, err := rt.RoundTrip(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = resp.Body.Close()
+		if gotAuth != "" {
+			t.Fatalf("Authorization: got %q want empty", gotAuth)
+		}
+	})
+}
+
+func TestBearerKeyNotSentToThirdPartyBalanceHost(t *testing.T) {
+	isolateTargonEnv(t)
+	var mu sync.Mutex
+	var thirdPartyHits int
+	var thirdPartyAuth []string
+	thirdParty := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		thirdPartyHits++
+		thirdPartyAuth = append(thirdPartyAuth, r.Header.Get("Authorization"))
+		mu.Unlock()
+		if r.Header.Get(HeaderBittensorSignature) != "" {
+			verifySignedHTTP(t, r, nil)
+		}
+		_, _ = w.Write([]byte(`{"items":[],"hotkey":"` + aliceSS58 + `","remaining_usd":"1.00"}`))
+	}))
+	defer thirdParty.Close()
+
+	var apiAuth string
+	apiSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		apiAuth = r.Header.Get("Authorization")
+		_, _ = w.Write([]byte(`{"items":[]}`))
+	}))
+	defer apiSrv.Close()
+
+	var docAuth string
+	docSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		docAuth = r.Header.Get("Authorization")
+		_, _ = w.Write([]byte(`{"version":1,"publishers":[{"netuid":4,"hotkey":"` + bobSS58 + `"}],"payments":[{"type":"gamma","signature":"btauth/1","balance":"` + thirdParty.URL + `/balance"}]}`))
+	}))
+	defer docSrv.Close()
+
+	c, err := New(Config{
+		APIKey:  "test-key",
+		Org:     "acme",
+		BaseURL: apiSrv.URL,
+		Timeout: 5 * time.Second,
+	}, WithHotkeyURI("//Alice"), WithReceiver(bobSS58), WithServiceDocumentURL(docSrv.URL+"/gamma.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+
+	if _, err := c.Projects.List(context.Background(), Page{}); err != nil {
+		t.Fatal(err)
+	}
+	if apiAuth != "Bearer test-key" {
+		t.Fatalf("API base origin should receive bearer, got %q", apiAuth)
+	}
+	if _, err := c.Gamma.Balance(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.Gamma.BalanceFor(context.Background(), bobSS58); err != nil {
+		t.Fatal(err)
+	}
+	if docAuth != "" {
+		t.Fatalf("service document host received Authorization %q", docAuth)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if thirdPartyHits != 2 {
+		t.Fatalf("third-party balance hits: got %d want 2", thirdPartyHits)
+	}
+	for i, auth := range thirdPartyAuth {
+		if auth != "" {
+			t.Fatalf("third-party balance hit %d received Authorization %q", i, auth)
+		}
+	}
+}
+
+func TestBearerKeyNotForwardedOnCrossOriginRedirect(t *testing.T) {
+	isolateTargonEnv(t)
+	var mu sync.Mutex
+	var landingAuth []string
+	thirdParty := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		landingAuth = append(landingAuth, r.Header.Get("Authorization"))
+		mu.Unlock()
+		_, _ = w.Write([]byte(`{"items":[]}`))
+	}))
+	defer thirdParty.Close()
+	apiSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, thirdParty.URL+"/landing", http.StatusFound)
+	}))
+	defer apiSrv.Close()
+	c, err := New(Config{APIKey: "test-key", Org: "acme", BaseURL: apiSrv.URL, Timeout: 5 * time.Second})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	if _, err := c.Projects.List(context.Background(), Page{}); err != nil {
+		t.Fatal(err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(landingAuth) != 1 {
+		t.Fatalf("cross-origin redirect hits: got %d want 1", len(landingAuth))
+	}
+	if landingAuth[0] != "" {
+		t.Fatalf("cross-origin redirect target received Authorization %q", landingAuth[0])
+	}
+}
+
+func TestBearerKeyPreservedOnSameOriginRedirect(t *testing.T) {
+	isolateTargonEnv(t)
+	var gotAuth string
+	var srv *httptest.Server
+	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/redirected" {
+			gotAuth = r.Header.Get("Authorization")
+			_, _ = w.Write([]byte(`{"items":[]}`))
+			return
+		}
+		http.Redirect(w, r, srv.URL+"/redirected", http.StatusFound)
+	}))
+	defer srv.Close()
+	c, err := New(Config{APIKey: "test-key", Org: "acme", BaseURL: srv.URL, Timeout: 5 * time.Second})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	if _, err := c.Projects.List(context.Background(), Page{}); err != nil {
+		t.Fatal(err)
+	}
+	if gotAuth != "Bearer test-key" {
+		t.Fatalf("same-origin redirect Authorization: got %q want bearer", gotAuth)
+	}
+}
+
+func TestHotkeyOnlySignsByDefaultWithoutOptIn(t *testing.T) {
+	isolateTargonEnv(t)
+	var gotAuth string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotAuth = r.Header.Get("Authorization")
+		verifySignedHTTP(t, r, nil)
+		_, _ = w.Write([]byte(`{"items":[]}`))
+	}))
+	defer srv.Close()
+	c, err := New(Config{Hotkey: "//Alice", Org: "acme", BaseURL: srv.URL, Timeout: 5 * time.Second})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	if c.Config().APIKey != "" || c.Signer() == nil {
+		t.Fatalf("hotkey-only setup: apiKey=%q signer=%v", c.Config().APIKey, c.Signer())
+	}
+	if _, err := c.Projects.List(context.Background(), Page{}); err != nil {
+		t.Fatal(err)
+	}
+	if gotAuth != "" {
+		t.Fatalf("hotkey-only client sent Authorization %q", gotAuth)
+	}
+}

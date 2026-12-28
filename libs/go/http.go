@@ -157,12 +157,84 @@ func cloneRequest(req *http.Request) (*http.Request, error) {
 	return cloned, nil
 }
 
-func newBaseTransport(cfg Config) *http.Transport {
+func newBaseTransport(cfg Config) http.RoundTripper {
 	transport := http.DefaultTransport.(*http.Transport).Clone()
 	if cfg.SkipTLSVerify {
 		transport.TLSClientConfig = &tls.Config{InsecureSkipVerify: true} //nolint:gosec
 	}
-	return transport
+	return newAuthOriginTransport(transport, cfg.BaseURL)
+}
+
+// authOriginTransport strips the Authorization header from any request whose
+// origin differs from the configured Targon API base origin. The Bearer API
+// key is never sent to third-party hosts, including a balance URL taken from a
+// service document or a cross-origin redirect target.
+type authOriginTransport struct {
+	base   http.RoundTripper
+	origin *url.URL
+}
+
+func newAuthOriginTransport(base http.RoundTripper, baseURL string) http.RoundTripper {
+	origin, err := url.Parse(strings.TrimSpace(baseURL))
+	if err != nil || origin.Scheme == "" || origin.Host == "" {
+		origin = nil
+	}
+	return &authOriginTransport{base: base, origin: origin}
+}
+
+func (t *authOriginTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	if requestHasAuthorization(req.Header) && (req.URL == nil || t.origin == nil || !sameOrigin(req.URL, t.origin)) {
+		out := req.Clone(req.Context())
+		out.Header = req.Header.Clone()
+		stripAuthorization(out.Header)
+		req = out
+	}
+	base := t.base
+	if base == nil {
+		base = http.DefaultTransport
+	}
+	return base.RoundTrip(req)
+}
+
+func requestHasAuthorization(h http.Header) bool {
+	for k := range h {
+		if strings.EqualFold(k, "Authorization") {
+			return true
+		}
+	}
+	return false
+}
+
+func stripAuthorization(h http.Header) {
+	for k := range h {
+		if strings.EqualFold(k, "Authorization") {
+			delete(h, k)
+		}
+	}
+}
+
+func sameOrigin(a, b *url.URL) bool {
+	if a == nil || b == nil {
+		return false
+	}
+	if !strings.EqualFold(a.Scheme, b.Scheme) || !strings.EqualFold(a.Hostname(), b.Hostname()) {
+		return false
+	}
+	return effectivePort(a) == effectivePort(b)
+}
+
+func effectivePort(u *url.URL) string {
+	if p := u.Port(); p != "" {
+		return p
+	}
+	switch strings.ToLower(u.Scheme) {
+	case "http":
+		return "80"
+	case "https":
+		return "443"
+	default:
+		return ""
+	}
 }
 
 func newHTTPClientFromTransport(cfg Config, base http.RoundTripper, retries bool) *http.Client {
