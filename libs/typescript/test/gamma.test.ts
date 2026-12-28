@@ -271,6 +271,102 @@ describe("service document parsing and validation", () => {
     assert.equal(overrideFetch.calls.length, 1);
     assert.equal(String(overrideFetch.calls[0]![0]), DEFAULT_SERVICE_DOCUMENT_URL);
 
+    // A per-request override listed in a custom document succeeds (doc + API).
+    const overrideDocFetch = mockFetch(json(fixtures.otherPublisher), json({ ok: true }));
+    const overrideDocClient = gamma(overrideDocFetch, {
+      serviceDocumentUrl: "https://example.com/gamma.json",
+      baseUrl: "https://api.example.test",
+    });
+    assert.deepEqual(
+      await overrideDocClient.request("GET", "/thing", { receiver: alice.ss58Address }),
+      { ok: true },
+    );
+    assert.equal(overrideDocFetch.calls.length, 2);
+    assert.equal(String(overrideDocFetch.calls[0]![0]), "https://example.com/gamma.json");
+    assert.equal(String(overrideDocFetch.calls[1]![0]), "https://api.example.test/thing");
+    assert.equal(
+      header((overrideDocFetch.calls[1]![1] as RequestInit).headers, BT_HEADER_RECEIVER),
+      alice.ss58Address,
+    );
+    assert.equal(
+      await verifySr25519(
+        (await signedCall(overrideDocFetch.calls[1]!)).payload,
+        signatureOf(overrideDocFetch.calls[1]!),
+        alice.ss58Address,
+      ),
+      true,
+    );
+
+    // The same override works for experimental WebSocket upgrade headers.
+    const wsFetch = mockFetch(json(fixtures.otherPublisher));
+    const wsClient = gamma(wsFetch, {
+      serviceDocumentUrl: "https://example.com/gamma.json",
+    });
+    const wsHeaders = await wsClient.webSocketHeaders("wss://example.test/ws?x=1", {
+      receiver: alice.ss58Address,
+      nonceNs: 1752076800000000000n,
+    });
+    assert.equal(wsHeaders[BT_HEADER_RECEIVER], alice.ss58Address);
+    assert.equal(
+      await verifySr25519(
+        [
+          "btauth/1",
+          "sr25519",
+          "GET",
+          "/ws?x=1",
+          EMPTY_SHA256,
+          "1752076800000000000",
+          alice.ss58Address,
+          alice.ss58Address,
+        ].join("\n"),
+        wsHeaders[BT_HEADER_SIGNATURE],
+        alice.ss58Address,
+      ),
+      true,
+    );
+    assert.equal(wsFetch.calls.length, 1);
+
+    // Signed balance with a per-request receiver resolves the balance URL from
+    // the document validated against that receiver.
+    const balanceFetch = mockFetch(
+      json(fixtures.otherPublisher),
+      json(fixtures.balance.full),
+    );
+    const balanceClient = gamma(balanceFetch, {
+      serviceDocumentUrl: "https://example.com/gamma.json",
+    });
+    assert.deepEqual(
+      await balanceClient.balance({ signed: true, receiver: alice.ss58Address }),
+      fixtures.balance.full,
+    );
+    assert.equal(balanceFetch.calls.length, 2);
+    assert.equal(String(balanceFetch.calls[0]![0]), "https://example.com/gamma.json");
+    const balanceCall = balanceFetch.calls[1]!;
+    assert.equal(
+      String(balanceCall[0]),
+      `https://example.com/balance?hotkey=${alice.ss58Address}`,
+    );
+    assert.equal(
+      header((balanceCall[1] as RequestInit).headers, BT_HEADER_RECEIVER),
+      alice.ss58Address,
+    );
+    assert.equal(
+      await verifySr25519(
+        (await signedCall(balanceCall)).payload,
+        signatureOf(balanceCall),
+        alice.ss58Address,
+      ),
+      true,
+    );
+
+    // Unbound per-request receiver (null) sends no receiver header and no fetch.
+    const unboundFetch = mockFetch(json({ ok: true }));
+    await gamma(unboundFetch).request("GET", "/thing", { receiver: null });
+    assert.equal(unboundFetch.calls.length, 1);
+    const unboundCall = await signedCall(unboundFetch.calls[0]!);
+    assert.equal(header(unboundCall.headers, BT_HEADER_RECEIVER), undefined);
+    assert.equal(unboundCall.payload.split("\n")[7], "-");
+
     // Multi-publisher document: the pinned default matches its netuid 4 entry.
     const multiDefault = gamma(
       mockFetch(json(fixtures.unknown)),

@@ -477,6 +477,11 @@ export class GammaClient {
         ? this.documentCache.url
         : (this.config.serviceDocumentUrl ?? DEFAULT_SERVICE_DOCUMENT_URL);
     const { serviceHotkey, netuid } = this.selectPublisher(doc, docUrl);
+    const balanceUrl = this.gammaPaymentBalanceUrl(doc, docUrl);
+    return { serviceHotkey, balanceUrl, netuid };
+  }
+
+  private gammaPaymentBalanceUrl(doc: ServiceDocument, docUrl: string): string {
     const payment = doc.payments?.find((entry) => entry.type === "gamma");
     if (!payment) {
       throw new ServiceDocumentError(
@@ -495,7 +500,7 @@ export class GammaClient {
     }
     const balanceUrl = resolveUrlValue(payment.balance, docUrl);
     assertHttpUrl(balanceUrl, "gamma payment balance URL");
-    return { serviceHotkey, balanceUrl, netuid };
+    return balanceUrl;
   }
 
   /** GET <balance>?hotkey=<ss58>; public by default, signed when `signed: true`. */
@@ -514,8 +519,24 @@ export class GammaClient {
 
     let balanceUrl = options.url ?? this.config.balanceUrl;
     if (!balanceUrl) {
-      const resolved = await this.resolveGammaPayment();
-      balanceUrl = resolved.balanceUrl;
+      if (options.receiver === undefined) {
+        balanceUrl = (await this.resolveGammaPayment()).balanceUrl;
+      } else {
+        // Per-request receiver override: fetch/validate the document against
+        // that receiver rather than the configured/default one.
+        const docUrl =
+          this.documentCache?.url ??
+          this.config.serviceDocumentUrl ??
+          DEFAULT_SERVICE_DOCUMENT_URL;
+        let doc = this.documentCache?.document;
+        if (!doc) {
+          assertHttpUrl(docUrl, "serviceDocumentUrl");
+          doc = await this.fetchServiceDocument(docUrl, {}, options.receiver);
+        } else if (options.receiver !== null) {
+          this.selectPublisher(doc, docUrl, options.receiver);
+        }
+        balanceUrl = this.gammaPaymentBalanceUrl(doc, docUrl);
+      }
     }
     const url = assertHttpUrl(
       /^https?:\/\//i.test(balanceUrl)
@@ -676,6 +697,7 @@ export class GammaClient {
   private async fetchServiceDocument(
     url: string,
     options: GammaServiceDocumentOptions,
+    expectedReceiver: string | null = this.configuredReceiver ?? DEFAULT_RECEIVER,
   ): Promise<ServiceDocument> {
     const controller = new AbortController();
     const timeoutMs = options.timeoutMs ?? this.requestTimeoutMs;
@@ -724,20 +746,23 @@ export class GammaClient {
           );
         }
       }
-      // Whenever a document is fetched, the receiver in use (explicit, or the
-      // pinned Targon default) must appear in its publishers.
-      const effectiveReceiver = this.configuredReceiver ?? DEFAULT_RECEIVER;
-      const listed = (document.publishers ?? []).some(
-        (publisher) =>
-          publisher.hotkey === effectiveReceiver &&
-          (this.config.netuid === undefined || publisher.netuid === this.config.netuid),
-      );
-      if (!listed) {
-        throw new ServiceDocumentError(
-          `receiver ${effectiveReceiver} is not listed in the service document publishers${
-            this.config.netuid !== undefined ? ` for netuid ${this.config.netuid}` : ""
-          }`,
+      // Whenever a document is fetched, the receiver in use for this request
+      // (per-request override, configured receiver, or the pinned Targon
+      // default) must appear in its publishers. An unbound request (null) has
+      // no receiver to validate.
+      if (expectedReceiver !== null) {
+        const listed = (document.publishers ?? []).some(
+          (publisher) =>
+            publisher.hotkey === expectedReceiver &&
+            (this.config.netuid === undefined || publisher.netuid === this.config.netuid),
         );
+        if (!listed) {
+          throw new ServiceDocumentError(
+            `receiver ${expectedReceiver} is not listed in the service document publishers${
+              this.config.netuid !== undefined ? ` for netuid ${this.config.netuid}` : ""
+            }`,
+          );
+        }
       }
       this.documentCache = { url, document };
       return document;
@@ -778,12 +803,17 @@ export class GammaClient {
 
   private async resolveExplicitReceiver(receiver: string | null): Promise<string | null> {
     if (receiver === null) return null;
-    const doc = this.documentCache?.document ?? (await this.serviceDocument());
-    const docUrl =
-      this.documentCache?.url ??
-      this.config.serviceDocumentUrl ??
-      DEFAULT_SERVICE_DOCUMENT_URL;
-    return this.selectPublisher(doc, docUrl, receiver).serviceHotkey;
+    if (this.documentCache) {
+      return this.selectPublisher(
+        this.documentCache.document,
+        this.documentCache.url,
+        receiver,
+      ).serviceHotkey;
+    }
+    const url = this.config.serviceDocumentUrl ?? DEFAULT_SERVICE_DOCUMENT_URL;
+    assertHttpUrl(url, "serviceDocumentUrl");
+    const document = await this.fetchServiceDocument(url, {}, receiver);
+    return this.selectPublisher(document, url, receiver).serviceHotkey;
   }
 
   private async resolveReceiverForRequest(): Promise<string | null> {

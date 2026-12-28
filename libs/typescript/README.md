@@ -284,7 +284,9 @@ Existing API-key usage is unchanged. `TargonClient` accepts:
 - `auth?: "apiKey" | "btauth" | "none"`; defaults to `"btauth"` when
   `btauth` config is present, otherwise `"apiKey"`
 - `btauth?: { signer, receiver?, nonce?, sha256Hex? }`
-- `gamma?: GammaConfig`, mounted as `client.gamma`
+- `gamma?: GammaConfig`, mounted as `client.gamma`; it inherits
+  `btauth.signer` and the client `baseUrl` when not overridden, but not
+  `btauth.receiver` (set `gamma.receiver` for a non-Targon service)
 
 In btauth mode `Authorization` is omitted, `organization` defaults to the
 signer's SS58 address (overridable), and redirects are not followed

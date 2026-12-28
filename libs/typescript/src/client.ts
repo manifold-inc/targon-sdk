@@ -150,14 +150,18 @@ export class TargonClient {
         baseUrl: this.baseUrl,
         ...config.gamma,
       };
+      const isSet = (value: unknown): boolean =>
+        value !== undefined && value !== null && value !== "";
       const hasGammaKeySource =
-        gammaConfig.signer !== undefined ||
-        gammaConfig.uri !== undefined ||
-        gammaConfig.mnemonic !== undefined ||
-        gammaConfig.seed !== undefined ||
-        gammaConfig.wallet !== undefined ||
-        gammaConfig.keyfile !== undefined ||
-        gammaConfig.keyfileJson !== undefined;
+        isSet(gammaConfig.signer) ||
+        isSet(gammaConfig.uri) ||
+        isSet(gammaConfig.mnemonic) ||
+        isSet(gammaConfig.seed) ||
+        isSet(gammaConfig.wallet) ||
+        isSet(gammaConfig.keyfile) ||
+        isSet(gammaConfig.keyfileJson);
+      // Mounted gamma inherits the btauth signer and baseUrl, but keeps its
+      // own receiver (pinned Targon default unless gamma.receiver is set).
       if (!hasGammaKeySource && this.btauth?.signer) {
         gammaConfig.signer = this.btauth.signer;
       }
