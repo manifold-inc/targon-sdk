@@ -265,8 +265,11 @@ signer = KeypairSigner.from_uri("//Alice")  # dev key; use a wallet in productio
 
 client = Client(
     signer=signer,
-    # Optional: override the receiver hotkey (defaults to the service
-    # document's publisher, Targon's 5ERJ…rsJ8).
+    # Optional: override the receiver hotkey. It defaults to Targon's pinned
+    # 5ERJ…rsJ8 without fetching gamma.json; whenever a service document is
+    # fetched (or a custom document URL/receiver is configured), the receiver
+    # must appear in the document's publishers or a ServiceDocumentError is
+    # raised.
     # service_hotkey="5ERJLYPFSqWb7pv2NF64AnGjz5dL6DmJrsQ9WjiWy7ANrsJ8",
     sign_requests=True,
 )

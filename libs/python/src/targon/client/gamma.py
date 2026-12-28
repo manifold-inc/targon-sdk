@@ -352,14 +352,8 @@ class GammaClient(BaseHTTPClient):
 
     @property
     def service_hotkey(self) -> str:
-        """The receiver hotkey: configured, or the document's sole publisher."""
-        if self.client.config.service_hotkey:
-            return self.client.config.service_hotkey
-        if self._document is not None:
-            hotkeys = self._document.publisher_hotkeys()
-            if len(hotkeys) == 1:
-                return hotkeys[0]
-        return DEFAULT_SERVICE_HOTKEY
+        """The receiver hotkey: configured service hotkey or Targon's pinned default."""
+        return self.client.config.service_hotkey or DEFAULT_SERVICE_HOTKEY
 
     @property
     def balance_url(self) -> Optional[str]:
@@ -368,6 +362,12 @@ class GammaClient(BaseHTTPClient):
         if self._document is not None:
             return self._document.balance_url
         return None
+
+    def _absolute_url(self, url: str) -> str:
+        """Resolve a relative document/balance URL against the client base URL."""
+        if urlsplit(url).scheme or url.startswith("//"):
+            return url
+        return f"{self.base_url}/{url.lstrip('/')}"
 
     def service_document(
         self,
@@ -379,12 +379,16 @@ class GammaClient(BaseHTTPClient):
     ) -> ServiceDocument:
         """Fetch, validate and cache the service document.
 
-        The document is public and fetched without credentials. A URL document
-        is not bound to a hotkey by itself; the ``publishers`` list is checked
-        against the configured/requested receiver, and on-chain verification
-        of the published URL stays in ``btcli``.
+        The document is public and fetched without credentials. Whenever a
+        document is fetched the effective receiver (configured ``service_hotkey``
+        or Targon's pinned default ``5ERJ…rsJ8``) must appear in ``publishers``
+        (matching ``netuid`` when given), and a requested ``hotkey`` must too.
+        A URL document is not bound to a hotkey by itself; on-chain
+        verification of the published URL stays in ``btcli``.
         """
-        document_url = url or self.client.config.service_document_url
+        document_url = self._absolute_url(
+            url or self.client.config.service_document_url
+        )
         validate_service_url(document_url, field_name="service_document_url")
         if (
             not refresh
@@ -398,8 +402,7 @@ class GammaClient(BaseHTTPClient):
             self._document_url = document_url
         if hotkey is not None:
             document.require_publisher(hotkey, netuid=netuid)
-        if self.client.config.service_hotkey is not None:
-            document.require_publisher(self.client.config.service_hotkey, netuid=netuid)
+        document.require_publisher(self.service_hotkey, netuid=netuid)
         return document
 
     def _fetch_document(self, document_url: str) -> ServiceDocument:
@@ -431,7 +434,13 @@ class GammaClient(BaseHTTPClient):
         service_hotkey: Optional[str] = None,
         netuid: Optional[int] = None,
     ) -> str:
-        """Resolve the btauth/1 receiver and validate it against publishers."""
+        """Resolve the btauth/1 receiver and validate it against publishers.
+
+        The receiver is the configured ``service_hotkey`` (or the explicit
+        argument), otherwise Targon's pinned ``5ERJ…rsJ8``. When a document is
+        supplied the receiver must appear in its ``publishers`` (matching
+        ``netuid`` when given), otherwise ``ServiceDocumentError`` is raised.
+        """
         explicit = service_hotkey or self.client.config.service_hotkey
         if explicit is not None:
             if not isinstance(explicit, str) or not is_valid_ss58(explicit.strip()):
@@ -441,23 +450,11 @@ class GammaClient(BaseHTTPClient):
                     config_key="service_hotkey",
                 )
             receiver = explicit.strip()
-            if document is not None:
-                document.require_publisher(receiver, netuid=netuid)
-            return receiver
+        else:
+            receiver = DEFAULT_SERVICE_HOTKEY
         if document is not None:
-            hotkeys = document.publisher_hotkeys(netuid=netuid)
-            if len(hotkeys) == 1:
-                return hotkeys[0]
-            if not hotkeys:
-                raise ServiceDocumentError(
-                    "service document lists no publishers to use as the receiver"
-                )
-            raise ConfigurationError(
-                "service document lists multiple publishers; pass service_hotkey= "
-                "to select the receiver",
-                config_key="service_hotkey",
-            )
-        return DEFAULT_SERVICE_HOTKEY
+            document.require_publisher(receiver, netuid=netuid)
+        return receiver
 
     def balance(
         self,
@@ -496,11 +493,14 @@ class GammaClient(BaseHTTPClient):
             url = document.balance_url
         if not url:
             raise ServiceDocumentError("service document has no gamma balance URL")
+        url = self._absolute_url(url)
         validate_service_url(url, field_name="balance_url")
         url = _with_hotkey_query(url, resolved_hotkey)
 
         use_signed = config.sign_requests if signed is None else bool(signed)
         receiver = None
+        if service_hotkey is not None and document is not None:
+            document.require_publisher(service_hotkey)
         if use_signed:
             if signer is None:
                 raise ConfigurationError(

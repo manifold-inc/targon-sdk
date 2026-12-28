@@ -258,6 +258,14 @@ def test_service_document_validates_configured_and_requested_publishers():
     finally:
         wrong.close()
 
+    unset = _client(signed=False)
+    try:
+        _with_document(unset, other_doc)
+        with pytest.raises(ServiceDocumentError):
+            unset.gamma.service_document()
+    finally:
+        unset.close()
+
     matching = _client(service_hotkey=ALICE, signed=False)
     try:
         _with_document(matching, other_doc)
@@ -279,17 +287,17 @@ def test_service_document_validates_configured_and_requested_publishers():
         checker.close()
 
 
-def test_resolve_receiver_ambiguity_and_selection():
+def test_resolve_receiver_validates_against_publishers():
     unknown_doc = ServiceDocument.from_dict(
         load_fixture("service-document-unknown-fields.json")
     )
     client = _client(signed=False)
     try:
         assert client.gamma.service_hotkey == SERVICE_HOTKEY
-        with pytest.raises(ConfigurationError):
-            client.gamma.resolve_receiver(unknown_doc)
+        assert client.gamma.resolve_receiver(unknown_doc) == SERVICE_HOTKEY
         assert client.gamma.resolve_receiver(unknown_doc, netuid=4) == SERVICE_HOTKEY
-        assert client.gamma.resolve_receiver(unknown_doc, netuid=999) == ALICE
+        with pytest.raises(ServiceDocumentError):
+            client.gamma.resolve_receiver(unknown_doc, netuid=999)
         assert (
             client.gamma.resolve_receiver(unknown_doc, service_hotkey=ALICE, netuid=999)
             == ALICE
@@ -335,6 +343,46 @@ def test_service_document_url_validation_and_size_cap(monkeypatch):
         )
         with pytest.raises(ServiceDocumentError, match="exceeds"):
             client.gamma.service_document("https://example.test/chunked.json")
+    finally:
+        client.close()
+
+
+def test_gamma_inherits_signer_and_base_url_for_relative_urls():
+    samples = load_fixture("balance-samples.json")
+    client = Client(
+        seed=ALICE_SEED,
+        base_url="https://api.test/root/",
+        service_document_url="/gamma.json",
+        balance_url="/balance",
+        sign_requests=True,
+    )
+    try:
+        assert client.gamma.base_url == "https://api.test/root"
+        assert client.gamma.client.config.signer is client.signer
+        assert client.gamma.service_hotkey == SERVICE_HOTKEY
+
+        client.signed_session.request = Mock(return_value=RawResponse(200, SERVICE_DOC))
+        document = client.gamma.service_document()
+        assert (
+            client.signed_session.request.call_args.args[1]
+            == "https://api.test/root/gamma.json"
+        )
+        assert document.document_url == "https://api.test/root/gamma.json"
+
+        client.signed_session.send = Mock(
+            return_value=RawResponse(200, samples["full"])
+        )
+        client.gamma.balance()
+        prepared = client.signed_session.send.call_args.args[0]
+        assert prepared.url == f"https://api.test/root/balance?hotkey={ALICE}"
+        verify_request(
+            prepared.headers,
+            prepared.body or b"",
+            method="GET",
+            path=prepared.path_url,
+            self_hotkey_ss58=SERVICE_HOTKEY,
+            now_ns=int(prepared.headers["X-Bittensor-Nonce"]) + 1,
+        )
     finally:
         client.close()
 
