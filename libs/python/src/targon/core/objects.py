@@ -5,13 +5,11 @@ from typing import TYPE_CHECKING, Any, Optional
 import requests
 
 from targon.btauth import HEADER_NAMES, sign_request
-from targon.client.constants import DEFAULT_SERVICE_HOTKEY
 from targon.core.exceptions import (
     ConfigurationError,
     ValidationError,
     api_error,
 )
-from targon.core.ss58 import is_valid_ss58
 
 if TYPE_CHECKING:
     from targon.client.client import Client
@@ -118,12 +116,7 @@ class BaseHTTPClient:
         if json_body is not None and data is not None:
             raise ValidationError("Pass either json or data, not both")
 
-        resolved_receiver = receiver or config.service_hotkey or DEFAULT_SERVICE_HOTKEY
-        if not is_valid_ss58(resolved_receiver):
-            raise ConfigurationError(
-                f"receiver {resolved_receiver!r} is not a valid Bittensor ss58 address",
-                config_key="service_hotkey",
-            )
+        resolved_receiver = self.client.gamma.signing_receiver(receiver_ss58=receiver)
         method_upper = method.upper()
         retry_allowed = (
             method_upper in IDEMPOTENT_METHODS if retry is None else bool(retry)

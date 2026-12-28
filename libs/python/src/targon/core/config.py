@@ -114,7 +114,11 @@ class Config:
             if resolved_hotkey is None:
                 resolved_hotkey = signer_address
 
-        resolved_key = api_key if api_key is not None else get_api_key(resolved_profile)
+        resolved_key = (
+            api_key.strip()
+            if isinstance(api_key, str) and api_key.strip()
+            else get_api_key(resolved_profile)
+        )
         if (
             not resolved_key
             or not isinstance(resolved_key, str)
@@ -144,7 +148,11 @@ class Config:
             )
 
         if service_hotkey is not None and receiver is not None:
-            if service_hotkey.strip() != receiver.strip():
+            left = _resolve_ss58(
+                service_hotkey, config_key="service_hotkey", label="service_hotkey"
+            )
+            right = _resolve_ss58(receiver, config_key="receiver", label="receiver")
+            if left != right:
                 raise ConfigurationError(
                     "service_hotkey and receiver must agree when both are provided",
                     config_key="service_hotkey",

@@ -171,10 +171,16 @@ def test_request_signed_rejects_streams_and_dual_bodies():
 
 
 def test_signed_headers_helper_and_receiver_validation():
+    from targon import ServiceDocumentError
+
+    document = load_fixture("service-document.json")
+    document["publishers"] = [{"netuid": 4, "hotkey": BOB}]
     client = _signed_client(service_hotkey=BOB)
     try:
+        client.signed_session.request = Mock(return_value=RawResponse(200, document))
         headers = client.signed_headers("POST", "/generate?stream=false", body=b"x")
         assert headers["X-Bittensor-Receiver"] == BOB
+        assert client.signed_session.request.call_count == 1
         verify_request(
             headers,
             b"x",
@@ -183,8 +189,8 @@ def test_signed_headers_helper_and_receiver_validation():
             self_hotkey_ss58=BOB,
             now_ns=int(headers["X-Bittensor-Nonce"]) + 1,
         )
-        explicit = client.signed_headers("GET", "/x", receiver_ss58=ALICE)
-        assert explicit["X-Bittensor-Receiver"] == ALICE
+        with pytest.raises(ServiceDocumentError):
+            client.signed_headers("GET", "/x", receiver_ss58=ALICE)
         with pytest.raises(ConfigurationError):
             client.signed_headers("GET", "/x", receiver_ss58="bad")
     finally:
@@ -464,7 +470,7 @@ def test_from_env_accepts_signer_sources(monkeypatch):
 def test_websocket_signed_upgrade_headers_experimental():
     client = _signed_client(sign_requests=False)
     try:
-        client.sandbox_no_retry_session.request = Mock(
+        client.signed_session.send = Mock(
             return_value=RawResponse(
                 200, {"ticket": "sat_once", "expires_at": "2026-10-07T12:00:00Z"}
             )
@@ -477,6 +483,23 @@ def test_websocket_signed_upgrade_headers_experimental():
             )
             connection.send(b"input")
             assert connection.recv() == b"hello"
+        assert client.signed_session.send.call_count == 1
+        ticket_request = client.signed_session.send.call_args.args[0]
+        assert ticket_request.method == "POST"
+        assert ticket_request.url.endswith(
+            f"/tha/v3/orgs/{ALICE}/workloads/wrk-1/access-tickets"
+        )
+        assert "Authorization" not in ticket_request.headers
+        assert ticket_request.headers["X-Bittensor-Hotkey"] == ALICE
+        assert ticket_request.headers["X-Bittensor-Receiver"] == DEFAULT_SERVICE_HOTKEY
+        verify_request(
+            ticket_request.headers,
+            ticket_request.body or b"",
+            method="POST",
+            path=ticket_request.path_url,
+            self_hotkey_ss58=DEFAULT_SERVICE_HOTKEY,
+            now_ns=int(ticket_request.headers["X-Bittensor-Nonce"]) + 1,
+        )
         ws_url = connect.call_args.args[0]
         assert ws_url == (
             f"wss://api.test/tha/v3/orgs/{ALICE}/workloads/wrk-1/"
@@ -513,12 +536,11 @@ def test_websocket_signed_rejected_with_bearer_and_requires_signer():
 
     no_signer = Client(api_key="pat_test", org="acme", base_url="https://api.test")
     try:
-        no_signer.sandbox_no_retry_session.request = Mock(
-            return_value=RawResponse(
-                200, {"ticket": "sat_once", "expires_at": "2026-10-07T12:00:00Z"}
-            )
-        )
+        no_signer.sandbox_no_retry_session.request = Mock()
+        no_signer.signed_session.send = Mock()
         with pytest.raises(ConfigurationError, match="signing hotkey"):
             no_signer.sandboxes.terminals.connect("wrk-1", "term-1", signed=True)
+        no_signer.sandbox_no_retry_session.request.assert_not_called()
+        no_signer.signed_session.send.assert_not_called()
     finally:
         no_signer.close()

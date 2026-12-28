@@ -30,6 +30,3 @@ MEMBERS_ENDPOINT = f"{ORG_DETAIL_ENDPOINT}/members"
 MEMBER_DETAIL_ENDPOINT = f"{MEMBERS_ENDPOINT}/{{username}}"
 SERVICE_TOKENS_ENDPOINT = f"{ORG_DETAIL_ENDPOINT}/tokens"
 SERVICE_TOKEN_DETAIL_ENDPOINT = f"{SERVICE_TOKENS_ENDPOINT}/{{token_uid}}"
-
-# Gamma balance endpoint (from the service document's gamma payment).
-ME_BALANCE_ENDPOINT = f"{API_VERSION_V3}/me/balance"

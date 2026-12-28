@@ -5,10 +5,7 @@ from requests.adapters import HTTPAdapter, Retry
 
 from targon.btauth import sign_request
 from targon.client.bare_metal import BareMetalClient
-from targon.client.constants import (
-    DEFAULT_BASE_URL,
-    DEFAULT_SERVICE_HOTKEY,
-)
+from targon.client.constants import DEFAULT_BASE_URL
 from targon.client.inventory import InventoryClient
 from targon.client.projects import ProjectClient
 from targon.client.sandbox import SandboxesClient
@@ -18,7 +15,6 @@ from targon.client.workload import WorkloadClient
 from targon.core.auth import get_api_key
 from targon.core.config import Config
 from targon.core.exceptions import ConfigurationError
-from targon.core.ss58 import is_valid_ss58
 
 
 def _no_auth_headers(config: Config) -> Dict[str, str]:
@@ -289,14 +285,7 @@ class Client:
                 "signer=, wallet=, wallet_name=, uri=, mnemonic= or seed= to Client().",
                 config_key="signer",
             )
-        resolved_receiver = (
-            receiver_ss58 or self.config.service_hotkey or DEFAULT_SERVICE_HOTKEY
-        )
-        if not is_valid_ss58(resolved_receiver):
-            raise ConfigurationError(
-                f"receiver {resolved_receiver!r} is not a valid Bittensor ss58 address",
-                config_key="service_hotkey",
-            )
+        resolved_receiver = self.gamma.signing_receiver(receiver_ss58=receiver_ss58)
         return sign_request(
             self.config.signer,
             method=method,

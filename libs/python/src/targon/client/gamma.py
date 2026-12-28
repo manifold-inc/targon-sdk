@@ -9,6 +9,7 @@ from typing import Any, Mapping, Optional, Tuple
 from urllib.parse import parse_qsl, urlencode, urljoin, urlsplit, urlunsplit
 
 from targon.client.constants import (
+    DEFAULT_SERVICE_DOCUMENT_URL,
     DEFAULT_SERVICE_HOTKEY,
     MAX_SERVICE_DOCUMENT_BYTES,
 )
@@ -69,12 +70,18 @@ def _decode_decimal(value: Any, field_name: str) -> Optional[Decimal]:
             object_type="GammaBalance",
         )
     try:
-        return Decimal(value.strip())
+        parsed = Decimal(value.strip())
     except InvalidOperation as exc:
         raise HydrationError(
             f"balance field {field_name!r} is not a decimal string",
             object_type="GammaBalance",
         ) from exc
+    if not parsed.is_finite():
+        raise HydrationError(
+            f"balance field {field_name!r} must be a finite decimal string",
+            object_type="GammaBalance",
+        )
+    return parsed
 
 
 @dataclass(frozen=True)
@@ -427,6 +434,49 @@ class GammaClient(BaseHTTPClient):
             raise ServiceDocumentError("service document is not valid JSON") from exc
         return ServiceDocument.from_dict(data, document_url=document_url)
 
+    def signing_receiver(
+        self,
+        receiver_ss58: Optional[str] = None,
+        *,
+        netuid: Optional[int] = None,
+        require_document: bool = False,
+    ) -> str:
+        """Resolve and validate the receiver hotkey for a signed request.
+
+        Targon's pinned ``5ERJ…rsJ8`` is trusted without fetching a document
+        when the client uses the default service-document URL and no custom
+        receiver is configured. When a document has been fetched, a custom
+        document URL or receiver is configured, or ``require_document`` is
+        set, the receiver must appear in the document's ``publishers``
+        (matching ``netuid`` when given) or ``ServiceDocumentError`` is
+        raised.
+        """
+        config = self.client.config
+        explicit = receiver_ss58 if receiver_ss58 is not None else config.service_hotkey
+        if explicit is not None:
+            if not isinstance(explicit, str) or not is_valid_ss58(explicit.strip()):
+                raise ConfigurationError(
+                    f"receiver {explicit!r} is not a valid Bittensor ss58 address",
+                    config_key="service_hotkey",
+                )
+            receiver = explicit.strip()
+        else:
+            receiver = DEFAULT_SERVICE_HOTKEY
+        custom_document_url = (
+            config.service_document_url != DEFAULT_SERVICE_DOCUMENT_URL
+        )
+        needs_document = (
+            require_document
+            or self._document is not None
+            or custom_document_url
+            or config.service_hotkey is not None
+            or (explicit is not None and receiver != DEFAULT_SERVICE_HOTKEY)
+        )
+        if needs_document:
+            document = self.service_document()
+            document.require_publisher(receiver, netuid=netuid)
+        return receiver
+
     def resolve_receiver(
         self,
         document: Optional[ServiceDocument] = None,
@@ -440,7 +490,11 @@ class GammaClient(BaseHTTPClient):
         argument), otherwise Targon's pinned ``5ERJ…rsJ8``. When a document is
         supplied the receiver must appear in its ``publishers`` (matching
         ``netuid`` when given), otherwise ``ServiceDocumentError`` is raised.
+        Without a document, ``signing_receiver`` applies the fetch/validation
+        rules for the client configuration.
         """
+        if document is None:
+            return self.signing_receiver(service_hotkey, netuid=netuid)
         explicit = service_hotkey or self.client.config.service_hotkey
         if explicit is not None:
             if not isinstance(explicit, str) or not is_valid_ss58(explicit.strip()):
@@ -452,8 +506,7 @@ class GammaClient(BaseHTTPClient):
             receiver = explicit.strip()
         else:
             receiver = DEFAULT_SERVICE_HOTKEY
-        if document is not None:
-            document.require_publisher(receiver, netuid=netuid)
+        document.require_publisher(receiver, netuid=netuid)
         return receiver
 
     def balance(
@@ -513,7 +566,9 @@ class GammaClient(BaseHTTPClient):
                     f"hotkey ({signer.ss58_address})",
                     config_key="hotkey",
                 )
-            receiver = self.resolve_receiver(document, service_hotkey=service_hotkey)
+            receiver = self.signing_receiver(
+                service_hotkey, require_document=document is None
+            )
 
         data = self._request(
             "GET",

@@ -310,3 +310,17 @@ def test_config_defaults_org_to_signer_hotkey_and_validates_hotkey():
             service_hotkey=ALICE_SR["ss58"],
             receiver=BOB_SR["ss58"],
         )
+    with pytest.raises(ConfigurationError):
+        Client(seed=ALICE_SR["seed_hex"], service_hotkey=123, receiver=456)
+    with pytest.raises(ConfigurationError):
+        Client(api_key="pat_test", service_hotkey=123)
+
+
+def test_blank_api_key_falls_back_to_env(monkeypatch):
+    monkeypatch.setenv("TARGON_API_KEY", "pat_env")
+    client = Client(api_key="", base_url="https://api.test")
+    try:
+        assert client.config.api_key == "pat_env"
+        assert client.config.headers["Authorization"] == "Bearer pat_env"
+    finally:
+        client.close()

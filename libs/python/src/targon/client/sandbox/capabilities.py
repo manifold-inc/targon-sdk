@@ -14,7 +14,7 @@ from typing import (
 from urllib.parse import urlencode, urlsplit
 
 from targon.btauth import sign_request
-from targon.client.constants import DEFAULT_SERVICE_HOTKEY, org_path
+from targon.client.constants import org_path
 from targon.client.sandbox.models import (
     MAX_FILE_BYTES,
     MAX_TERMINAL_DIMENSION,
@@ -32,7 +32,6 @@ from targon.core.exceptions import (
     ValidationError,
 )
 from targon.core.objects import BaseHTTPClient
-from targon.core.ss58 import is_valid_ss58
 
 if TYPE_CHECKING:
     from targon.client.client import Client
@@ -270,7 +269,7 @@ class SandboxTerminalsClient(SandboxHTTPClient):
         else:
             if ticket is None:
                 ticket = self.client.sandboxes.mint_access_ticket(
-                    workload_uid, ttl_sec=ticket_ttl_sec
+                    workload_uid, ttl_sec=ticket_ttl_sec, signed=use_signed
                 ).ticket
             query = "?" + urlencode({"ticket": non_empty(ticket, "ticket")})
 
@@ -292,12 +291,7 @@ class SandboxTerminalsClient(SandboxHTTPClient):
                     "A signing hotkey is required to sign WebSocket upgrades.",
                     config_key="signer",
                 )
-            receiver = self.client.config.service_hotkey or DEFAULT_SERVICE_HOTKEY
-            if not is_valid_ss58(receiver):
-                raise ConfigurationError(
-                    f"receiver {receiver!r} is not a valid Bittensor ss58 address",
-                    config_key="service_hotkey",
-                )
+            receiver = self.client.gamma.signing_receiver()
             parts = urlsplit(ws_url)
             target = parts.path or "/"
             if parts.query:

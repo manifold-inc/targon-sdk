@@ -15,9 +15,11 @@ from targon import (
 from targon.btauth import (
     HEADER_CRYPTO,
     HEADER_NAMES,
+    AuthVerificationError,
     BadSignature,
     MalformedAuth,
     StaleRequest,
+    UnsupportedAuthScheme,
     WrongReceiver,
     unix_nonce_ns,
     verify_request,
@@ -227,6 +229,13 @@ def test_verify_request_rejects_malformed_receiver_stale_and_bad_signature():
             body,
             **kwargs,
         )
+    with pytest.raises(UnsupportedAuthScheme) as exc:
+        verify_request(
+            {**headers, "X-Bittensor-Crypto": "hashed"},
+            body,
+            **kwargs,
+        )
+    assert isinstance(exc.value, AuthVerificationError)
 
 
 def test_sign_request_rejects_non_classical_scheme_and_bad_signer():

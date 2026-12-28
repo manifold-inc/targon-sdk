@@ -161,6 +161,9 @@ def test_balance_samples_parse_without_floats():
         "not-an-object",
         {"credited_usd": 1.5},
         {"credited_usd": "not-a-decimal"},
+        {"credited_usd": "NaN"},
+        {"used_usd": "Infinity"},
+        {"remaining_usd": "-Infinity"},
         {"hotkey": 123},
     ):
         with pytest.raises(HydrationError):
@@ -347,6 +350,96 @@ def test_service_document_url_validation_and_size_cap(monkeypatch):
         client.close()
 
 
+def test_receiver_rule_custom_service_document_requires_matching_publisher():
+    other_doc = load_fixture("service-document-other-publisher.json")
+    samples = load_fixture("balance-samples.json")
+
+    unset = _client(
+        sign_requests=True,
+        service_document_url="https://example.test/gamma.json",
+        balance_url="https://example.test/balance",
+    )
+    try:
+        unset.signed_session.request = Mock(return_value=RawResponse(200, other_doc))
+        unset.signed_session.send = Mock(return_value=RawResponse(200, samples["full"]))
+        with pytest.raises(ServiceDocumentError):
+            unset.gamma.balance()
+        with pytest.raises(ServiceDocumentError):
+            unset.request_signed("POST", "https://example.test/generate", json={})
+        with pytest.raises(ServiceDocumentError):
+            unset.signed_headers("GET", "/x")
+        unset.signed_session.send.assert_not_called()
+    finally:
+        unset.close()
+
+    configured = _client(
+        sign_requests=True,
+        service_hotkey=ALICE,
+        service_document_url="https://example.test/gamma.json",
+        balance_url="https://example.test/balance",
+    )
+    try:
+        configured.signed_session.request = Mock(
+            return_value=RawResponse(200, other_doc)
+        )
+        configured.signed_session.send = Mock(
+            return_value=RawResponse(200, samples["full"])
+        )
+        balance = configured.gamma.balance()
+        assert balance.credited_usd == Decimal("5.00")
+        prepared = configured.signed_session.send.call_args.args[0]
+        assert prepared.headers["X-Bittensor-Receiver"] == ALICE
+        assert configured.signed_headers("GET", "/x")["X-Bittensor-Receiver"] == ALICE
+        assert configured.signed_session.request.call_count == 1
+    finally:
+        configured.close()
+
+
+def test_receiver_rule_default_config_trusts_pinned_receiver_without_fetch():
+    client = _client(sign_requests=True)
+    try:
+        assert client.config.service_document_url == (
+            "https://targon.com/bittensor/gamma.json"
+        )
+        client.signed_session.request = Mock()
+        headers = client.signed_headers("GET", "/x")
+        assert headers["X-Bittensor-Receiver"] == SERVICE_HOTKEY
+        client.signed_session.request.assert_not_called()
+    finally:
+        client.close()
+
+    cached = _client(sign_requests=True)
+    try:
+        _with_document(cached)
+        cached.gamma.service_document()
+        assert cached.signed_headers("GET", "/x")["X-Bittensor-Receiver"] == (
+            SERVICE_HOTKEY
+        )
+        cached.signed_session.request = Mock(return_value=RawResponse(200, SERVICE_DOC))
+        cached.gamma.service_document(refresh=True)
+        assert cached.signed_session.request.call_count == 1
+        assert cached.gamma.signing_receiver() == SERVICE_HOTKEY
+        with pytest.raises(ServiceDocumentError):
+            cached.gamma.signing_receiver(ALICE)
+    finally:
+        cached.close()
+
+    no_match = _client(
+        sign_requests=True,
+        service_document_url="https://example.test/gamma.json",
+    )
+    try:
+        no_match.signed_session.request = Mock(
+            return_value=RawResponse(
+                200, load_fixture("service-document-other-publisher.json")
+            )
+        )
+        with pytest.raises(ServiceDocumentError):
+            no_match.signed_headers("GET", "/x")
+    finally:
+        no_match.close()
+
+
 def test_gamma_inherits_signer_and_base_url_for_relative_urls():
     samples = load_fixture("balance-samples.json")
     client = Client(
@@ -501,10 +594,12 @@ def test_balance_signed_uses_absolute_url_without_api_prefix():
         balance_url="https://pay.example.test/custom/balance?currency=USD",
     )
     try:
+        _with_document(client)
         client.signed_session.send = Mock(
             return_value=RawResponse(200, samples["full"])
         )
         client.gamma.balance()
+        assert client.signed_session.request.call_count == 1
         prepared = client.signed_session.send.call_args.args[0]
         assert (
             prepared.url

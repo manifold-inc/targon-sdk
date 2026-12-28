@@ -222,9 +222,10 @@ form.
 ## Gamma payments (`btauth/1`)
 
 Pay Targon with Bittensor SN4 gamma instead of an API key. Native crypto
-bindings ship in the optional `btauth` extra (prebuilt wheels for Linux
-x86_64/aarch64 and macOS arm64 on CPython 3.9–3.12; on macOS CPython 3.9/3.10
-the bindings build from source and need a Rust toolchain):
+bindings ship in the optional `btauth` extra. Prebuilt Linux x86_64 wheels
+exist for CPython 3.9–3.12 and macOS wheels for CPython 3.11–3.12; on other
+platforms/Python versions (for example macOS CPython 3.9/3.10) the bindings
+build from source and need a Rust toolchain:
 
 ```bash
 pip install "targon-sdk[btauth]"

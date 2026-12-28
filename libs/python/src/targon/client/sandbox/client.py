@@ -520,7 +520,7 @@ class SandboxesClient(SandboxHTTPClient):
         )
 
     def mint_access_ticket(
-        self, workload_uid: str, *, ttl_sec: int = 60
+        self, workload_uid: str, *, ttl_sec: int = 60, signed: Optional[bool] = None
     ) -> AccessTicket:
         workload_uid = non_empty(workload_uid, "workload_uid")
         bounded_int(ttl_sec, "ttl_sec", 1, 300)
@@ -528,6 +528,7 @@ class SandboxesClient(SandboxHTTPClient):
             "POST",
             self._workloads_path(workload_uid, "access-tickets"),
             workload_uid=workload_uid,
+            signed=signed,
             json={"ttl_sec": ttl_sec},
         )
         return AccessTicket(ticket=data["ticket"], expires_at=data["expires_at"])

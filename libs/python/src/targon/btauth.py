@@ -236,6 +236,10 @@ class WrongReceiver(AuthVerificationError):
     """The request was signed for a different (or no) receiving hotkey."""
 
 
+class UnsupportedAuthScheme(AuthVerificationError):
+    """The declared signature scheme is not supported by this implementation."""
+
+
 class StaleRequest(AuthVerificationError):
     """The nonce is outside the freshness window."""
 
@@ -325,7 +329,7 @@ def verify_request(
     declared = lowered.get(HEADER_CRYPTO.lower(), _DEFAULT_SCHEME)
     if declared not in CLASSICAL_SCHEMES:
         if declared in SCHEMES:
-            raise SignerError(
+            raise UnsupportedAuthScheme(
                 f"btauth/1 verification with scheme {declared!r} is not supported; "
                 "only sr25519 and ed25519 are supported"
             )
@@ -398,6 +402,7 @@ __all__ = [
     "AuthVerificationError",
     "MalformedAuth",
     "WrongReceiver",
+    "UnsupportedAuthScheme",
     "StaleRequest",
     "BadSignature",
     "VerifiedRequest",
