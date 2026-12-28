@@ -241,8 +241,9 @@ Defaults (overridable via `Config` fields, options, or environment variables):
 
 ### Hotkey mode
 
-Configure a hotkey instead of an API key. Hotkey-only clients sign every
-request with `btauth/1` and omit `Authorization`:
+Configure a hotkey instead of an API key. Hotkey-only clients sign API
+requests with `btauth/1` and omit `Authorization` (service-document fetches
+stay unsigned):
 
 ```go
 client, err := targon.New(targon.Config{}, targon.WithHotkeyURI("//Alice"))
@@ -261,11 +262,12 @@ err = client.Gamma.DoSigned(ctx, http.MethodPost, "/tha/v3/orgs/acme/workloads",
   (`secretSeed`/`secretPhrase`/`privateKey`, verified against `ss58Address`),
   or a wallet under `~/.bittensor/wallets/<wallet>/hotkeys/<hotkey>`.
 - **Schemes:** `sr25519` is the default and the only scheme Targon's live API
-  accepts today. `ed25519` signing is implemented for protocol conformance and
-  the shared golden vector; `ed25519` keys must come from a `0x` seed or
-  mnemonic (Substrate `//URI` junction derivation is not supported for ed25519
-  in Go). Hashed (`cryptoType` 4/6, `hashed`, `hashed-ed25519`) and
-  post-quantum keys are rejected with a clear error.
+  accepts today; `//URI` junctions use go-schnorrkel's HDKD derivation
+  (`DeriveKeyHard`/`DeriveKeySimple`). `ed25519` signing is implemented for
+  protocol conformance and the shared golden vector; `ed25519` keys must come
+  from a `0x` seed or mnemonic (Substrate `//URI` junction derivation is not
+  supported for ed25519 in Go). Hashed (`cryptoType` 4/6, `hashed`,
+  `hashed-ed25519`) and post-quantum keys are rejected with a clear error.
 - **Encrypted keyfiles** (`$NACL`, `$ANSIBLE_VAULT`, `gAAAAA…`) are not
   supported; decrypt them with `btcli` or pass the seed/phrase directly.
 - **Hotkey-only org:** when `Org` is empty, the default org slug is the
@@ -276,14 +278,15 @@ err = client.Gamma.DoSigned(ctx, http.MethodPost, "/tha/v3/orgs/acme/workloads",
   and signed requests never carry `Authorization`.
 - **Receiver:** by default the SDK trusts the pinned Targon receiver
   `5ERJLYPFSqWb7pv2NF64AnGjz5dL6DmJrsQ9WjiWy7ANrsJ8` without fetching
-  `gamma.json` for signed calls (`DoSigned`, signed WebSocket upgrades, or
-  `Balance`/`BalanceFor` with an explicit `BalanceURL`). Whenever the service
-  document is fetched, or a custom service-document URL or receiver is
-  configured, the receiver is validated against the document's `publishers`:
-  an explicit receiver must be listed; an unset receiver adopts the document's
-  sole publisher and returns a `ConfigError` if the document lists zero or
-  multiple publishers. `BalanceFor` only signs when the requested hotkey
-  matches the signer; other hotkeys are fetched unsigned.
+  `gamma.json`. This applies to every signed request: regular API calls from a
+  hotkey-only client, `Gamma.DoSigned`/`Balance`, and signed WebSocket
+  upgrades. Whenever the service document is fetched or already cached, or a
+  custom service-document URL or receiver is configured, the receiver is
+  validated against the document's `publishers` before signing: an explicit
+  receiver must be listed; an unset receiver adopts the document's sole
+  publisher and returns a `ConfigError` if the document lists zero or multiple
+  publishers. `BalanceFor` only signs when the requested hotkey matches the
+  signer; other hotkeys are fetched unsigned.
 - **Errors:** HTTP 402 maps to `*InsufficientBalanceError`
   (`errors.Is(err, targon.ErrInsufficientBalance)`,
   `targon.IsInsufficientBalance(err)`); 401 maps to `*AuthenticationError`
@@ -292,9 +295,11 @@ err = client.Gamma.DoSigned(ctx, http.MethodPost, "/tha/v3/orgs/acme/workloads",
 - **Retries and redirects:** signed `GET`/`HEAD` retries re-sign with a fresh
   nonce; signed `POST`/`PUT`/`PATCH`/`DELETE` are never auto-retried (a
   re-signed paid call is not rejected as a replay and could double-charge).
-  Signed requests do not follow redirects; a 3xx surfaces as an `*APIError`.
-  On 503 `AUTH_UNAVAILABLE`, retry at the application level with a fresh
-  signature.
+  Signed requests (hotkey-mode regular calls, `Gamma.DoSigned`/`Balance`, and
+  signed WebSocket upgrades) do not follow redirects; a 3xx surfaces as an
+  `*APIError` on every signed path. API-key mode keeps Go's default redirect
+  behavior. On 503 `AUTH_UNAVAILABLE`, retry at the application level with a
+  fresh signature.
 - **WebSocket (experimental):** `ConnectTerminalOptions{Signed: true}` signs
   the terminal WebSocket upgrade request with `btauth/1`. The Targon backend
   has not confirmed `btauth/1` on WebSocket upgrades.
@@ -319,7 +324,7 @@ btcli wallet new-hotkey -H <HOTKEY_NAME>
 btcli gamma mint --netuid 4 --hotkey <HOTKEY_NAME> --amount-tao 10
 
 # Or deposit existing gamma from your coldkey's SN4 balance.
-btcli gamma deposit --netuid 4 --hotkey <HOTKEY_NAME> --amount-gamma 5
+btcli gamma deposit --netuid 4 --hotkey <HOTKEY_NAME> --all
 
 # Spend gamma at Targon's SN4 service hotkey.
 btcli gamma spend --netuid 4 \

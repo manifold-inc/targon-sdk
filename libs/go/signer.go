@@ -14,7 +14,6 @@ import (
 	"strings"
 
 	schnorrkel "github.com/ChainSafe/go-schnorrkel"
-	"github.com/gtank/merlin"
 	"golang.org/x/crypto/blake2b"
 )
 
@@ -253,11 +252,16 @@ func KeypairFromURI(uri string, scheme Scheme) (*Keypair, error) {
 	}
 	secret := ms.ExpandEd25519()
 	for _, j := range junctions {
+		var ek *schnorrkel.ExtendedKey
 		if j.hard {
-			secret, err = deriveSr25519Hard(secret, j.chainCode)
+			ek, err = schnorrkel.DeriveKeyHard(secret, []byte{}, j.chainCode)
 		} else {
-			secret, err = deriveSr25519Soft(secret, j.chainCode)
+			ek, err = schnorrkel.DeriveKeySimple(secret, []byte{}, j.chainCode)
 		}
+		if err != nil {
+			return nil, err
+		}
+		secret, err = ek.Secret()
 		if err != nil {
 			return nil, err
 		}
@@ -330,35 +334,6 @@ func scaleCompactUint(n uint64) ([]byte, error) {
 	default:
 		return nil, fmt.Errorf("junction too long: %d", n)
 	}
-}
-
-// deriveSr25519Hard mirrors Substrate's hard derivation transcript:
-// "SchnorrRistrettoHDKD" with sign-bytes nil, chain-code, and the encoded
-// secret key, extracting "HDKD-hard".
-func deriveSr25519Hard(secret *schnorrkel.SecretKey, cc [32]byte) (*schnorrkel.SecretKey, error) {
-	t := merlin.NewTranscript("SchnorrRistrettoHDKD")
-	t.AppendMessage([]byte("sign-bytes"), nil)
-	t.AppendMessage([]byte("chain-code"), cc[:])
-	s := secret.Encode()
-	t.AppendMessage([]byte("secret-key"), s[:])
-	mskb := t.ExtractBytes([]byte("HDKD-hard"), miniSecretKeyLength)
-	var msk [miniSecretKeyLength]byte
-	copy(msk[:], mskb)
-	ms, err := schnorrkel.NewMiniSecretKeyFromRaw(msk)
-	if err != nil {
-		return nil, err
-	}
-	return ms.ExpandEd25519(), nil
-}
-
-func deriveSr25519Soft(secret *schnorrkel.SecretKey, cc [32]byte) (*schnorrkel.SecretKey, error) {
-	t := merlin.NewTranscript("SchnorrRistrettoHDKD")
-	t.AppendMessage([]byte("sign-bytes"), nil)
-	ek, err := secret.DeriveKey(t, cc)
-	if err != nil {
-		return nil, err
-	}
-	return ek.Secret()
 }
 
 type keyfileJSON struct {

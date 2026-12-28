@@ -1,6 +1,7 @@
 package targon
 
 import (
+	"context"
 	"net/http"
 	"os"
 	"strings"
@@ -15,6 +16,7 @@ type Client struct {
 	streamHTTP                 *http.Client
 	signedHTTP                 *http.Client
 	publicHTTP                 *http.Client
+	upgradeHTTP                *http.Client
 	signer                     Signer
 	nonces                     *nonceSource
 	clock                      func() time.Time
@@ -197,24 +199,11 @@ func New(cfg Config, opts ...Option) (*Client, error) {
 
 	base := newBaseTransport(resolved)
 	publicHTTP := newHTTPClientFromTransport(resolved, base, true)
-	httpClient := publicHTTP
-	streamClient := newHTTPClientFromTransport(resolved, base, false)
-	var signedHTTP, signedStream *http.Client
+	publicStream := newHTTPClientFromTransport(resolved, base, false)
 	nonces := &nonceSource{}
-	if signer != nil {
-		signedHTTP = newSignedHTTPClient(resolved, base, signer, resolved.Receiver, nonces, state.now, true)
-		signedStream = newSignedHTTPClient(resolved, base, signer, resolved.Receiver, nonces, state.now, false)
-		if hotkeyMode {
-			httpClient = signedHTTP
-			streamClient = signedStream
-		}
-	}
 
 	c := &Client{
 		cfg:                        resolved,
-		http:                       httpClient,
-		streamHTTP:                 streamClient,
-		signedHTTP:                 signedHTTP,
 		publicHTTP:                 publicHTTP,
 		signer:                     signer,
 		nonces:                     nonces,
@@ -226,6 +215,38 @@ func New(cfg Config, opts ...Option) (*Client, error) {
 		docCache:                   &serviceDocCache{},
 	}
 	c.initServices()
+
+	// Every signed request resolves its receiver through the service document
+	// when a custom receiver/document URL is configured or a document is
+	// cached; the pinned Targon receiver is trusted without a fetch otherwise.
+	resolveReceiver := func(ctx context.Context) (string, error) {
+		return c.Gamma.resolveSignerReceiver(ctx)
+	}
+	httpClient := publicHTTP
+	streamClient := publicStream
+	var signedHTTP, signedStream, upgradeHTTP *http.Client
+	if signer != nil {
+		signedHTTP = newSignedHTTPClient(resolved, base, signer, resolved.Receiver, resolveReceiver, nonces, state.now, true)
+		signedStream = newSignedHTTPClient(resolved, base, signer, resolved.Receiver, resolveReceiver, nonces, state.now, false)
+		if hotkeyMode {
+			httpClient = signedHTTP
+			streamClient = signedStream
+			upgradeHTTP = signedStream
+		} else {
+			// API-key+hotkey mode signs WebSocket upgrades explicitly; use a
+			// non-redirecting copy of the stream client so signed upgrade
+			// headers are never forwarded to a redirect target.
+			noRedirect := *streamClient
+			noRedirect.CheckRedirect = func(req *http.Request, via []*http.Request) error {
+				return http.ErrUseLastResponse
+			}
+			upgradeHTTP = &noRedirect
+		}
+	}
+	c.http = httpClient
+	c.streamHTTP = streamClient
+	c.signedHTTP = signedHTTP
+	c.upgradeHTTP = upgradeHTTP
 	return c, nil
 }
 
@@ -353,7 +374,7 @@ func (c *Client) Close() {
 		return
 	}
 	closed := map[*http.Client]bool{}
-	for _, hc := range []*http.Client{c.http, c.streamHTTP, c.signedHTTP, c.publicHTTP} {
+	for _, hc := range []*http.Client{c.http, c.streamHTTP, c.signedHTTP, c.publicHTTP, c.upgradeHTTP} {
 		if hc == nil || closed[hc] {
 			continue
 		}

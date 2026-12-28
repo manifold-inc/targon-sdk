@@ -754,3 +754,274 @@ func TestDoSignedValidatesPinnedReceiverAgainstCachedDocument(t *testing.T) {
 		}
 	})
 }
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+type trackingBody struct {
+	io.Reader
+	closed atomic.Bool
+}
+
+func (b *trackingBody) Close() error {
+	b.closed.Store(true)
+	return nil
+}
+
+func TestSignedTransportClosesOriginalBody(t *testing.T) {
+	isolateTargonEnv(t)
+	kp, err := KeypairFromURI("//Alice", SchemeSr25519)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var bodySeen string
+	rt := &btauthTransport{
+		base: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			raw, _ := io.ReadAll(req.Body)
+			bodySeen = string(raw)
+			nonce, _ := strconv.ParseInt(req.Header.Get(HeaderBittensorNonce), 10, 64)
+			payload := BuildPayload(SchemeSr25519, req.Method, req.URL.RequestURI(), raw, nonce, aliceSS58, DefaultServiceHotkey)
+			acct, err := SS58Decode(aliceSS58)
+			if err != nil {
+				t.Errorf("decode alice: %v", err)
+			}
+			if err := verifySr25519Signature(acct.PublicKey, payload, req.Header.Get(HeaderBittensorSignature)); err != nil {
+				t.Errorf("signature: %v", err)
+			}
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Header:     http.Header{"Content-Type": []string{"application/json"}},
+				Body:       io.NopCloser(strings.NewReader(`{}`)),
+				Request:    req,
+			}, nil
+		}),
+		signer:   kp,
+		receiver: DefaultServiceHotkey,
+		nonces:   &nonceSource{},
+	}
+	tb := &trackingBody{Reader: strings.NewReader(`{"a":1}`)}
+	req, err := http.NewRequestWithContext(context.Background(), http.MethodPost, "https://example.com/paid", tb)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Exercise the GetBody path: requestBodyBytes reads a fresh copy from
+	// GetBody and must still close the caller's original req.Body.
+	req.GetBody = func() (io.ReadCloser, error) {
+		return io.NopCloser(strings.NewReader(`{"a":1}`)), nil
+	}
+	resp, err := rt.RoundTrip(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+	if bodySeen != `{"a":1}` {
+		t.Fatalf("wire body: %q", bodySeen)
+	}
+	if !tb.closed.Load() {
+		t.Fatal("original request body was not closed")
+	}
+}
+
+func TestHotkeyModeRegularCallValidatesReceiver(t *testing.T) {
+	t.Run("explicit receiver must be a publisher", func(t *testing.T) {
+		isolateTargonEnv(t)
+		docSrv := testServiceDocument(t, bobSS58)
+		var hits atomic.Int32
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			hits.Add(1)
+			_, _ = w.Write([]byte(`{"items":[]}`))
+		}))
+		defer srv.Close()
+		c, err := New(Config{BaseURL: srv.URL, Timeout: 5 * time.Second},
+			WithHotkeyURI("//Alice"),
+			WithReceiver(aliceSS58),
+			WithServiceDocumentURL(docSrv.URL+"/gamma.json"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer c.Close()
+		_, err = c.Projects.List(context.Background(), Page{})
+		var ce *ConfigError
+		if !errors.As(err, &ce) || ce.ConfigKey != "receiver" {
+			t.Fatalf("expected receiver ConfigError, got %T %v", err, err)
+		}
+		if hits.Load() != 0 {
+			t.Fatalf("API server must not be called when receiver validation fails: hits=%d", hits.Load())
+		}
+	})
+
+	t.Run("cached sole publisher adopted for regular call", func(t *testing.T) {
+		isolateTargonEnv(t)
+		var gotReceiver string
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			gotReceiver = r.Header.Get(HeaderBittensorReceiver)
+			verifySignedHTTP(t, r, nil)
+			_, _ = w.Write([]byte(`{"items":[]}`))
+		}))
+		defer srv.Close()
+		c, err := New(Config{BaseURL: srv.URL, Timeout: 5 * time.Second}, WithHotkeyURI("//Alice"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer c.Close()
+		docJSON := `{"version":1,"publishers":[{"netuid":4,"hotkey":"` + bobSS58 + `"}],"payments":[{"type":"gamma","signature":"btauth/1","balance":"https://example.com/balance"}]}`
+		doc, err := ParseServiceDocument([]byte(docJSON), DefaultServiceDocumentURL)
+		if err != nil {
+			t.Fatal(err)
+		}
+		c.docCache.mu.Lock()
+		c.docCache.doc = doc
+		c.docCache.url = DefaultServiceDocumentURL
+		c.docCache.mu.Unlock()
+		if _, err := c.Projects.List(context.Background(), Page{}); err != nil {
+			t.Fatal(err)
+		}
+		if gotReceiver != bobSS58 {
+			t.Fatalf("receiver header: got %q want %q", gotReceiver, bobSS58)
+		}
+	})
+
+	t.Run("cached multiple publishers rejected for regular call", func(t *testing.T) {
+		isolateTargonEnv(t)
+		var hits atomic.Int32
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			hits.Add(1)
+			_, _ = w.Write([]byte(`{"items":[]}`))
+		}))
+		defer srv.Close()
+		c, err := New(Config{BaseURL: srv.URL, Timeout: 5 * time.Second}, WithHotkeyURI("//Alice"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer c.Close()
+		docJSON := `{"version":1,"publishers":[{"netuid":4,"hotkey":"` + aliceSS58 + `"},{"netuid":4,"hotkey":"` + bobSS58 + `"}],"payments":[{"type":"gamma","signature":"btauth/1","balance":"https://example.com/balance"}]}`
+		doc, err := ParseServiceDocument([]byte(docJSON), DefaultServiceDocumentURL)
+		if err != nil {
+			t.Fatal(err)
+		}
+		c.docCache.mu.Lock()
+		c.docCache.doc = doc
+		c.docCache.url = DefaultServiceDocumentURL
+		c.docCache.mu.Unlock()
+		_, err = c.Projects.List(context.Background(), Page{})
+		var ce *ConfigError
+		if !errors.As(err, &ce) || ce.ConfigKey != "receiver" {
+			t.Fatalf("expected receiver ConfigError, got %T %v", err, err)
+		}
+		if hits.Load() != 0 {
+			t.Fatalf("API server must not be called when cached publishers are ambiguous: hits=%d", hits.Load())
+		}
+	})
+}
+
+func TestHotkeyModeRegularCallRedirectIsAPIError(t *testing.T) {
+	cases := []struct {
+		name       string
+		status     int
+		contentTyp string
+		body       string
+		location   string
+	}{
+		{name: "empty 307", status: http.StatusTemporaryRedirect, location: "/next"},
+		{name: "html 302", status: http.StatusFound, contentTyp: "text/html", body: "<html>moved</html>", location: "/next"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var followed atomic.Int32
+			var srv *httptest.Server
+			srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/next" {
+					followed.Add(1)
+					_, _ = w.Write([]byte(`{"items":[]}`))
+					return
+				}
+				if tc.contentTyp != "" {
+					w.Header().Set("Content-Type", tc.contentTyp)
+				}
+				w.Header().Set("Location", tc.location)
+				w.WriteHeader(tc.status)
+				if tc.body != "" {
+					_, _ = w.Write([]byte(tc.body))
+				}
+			}))
+			defer srv.Close()
+			c := newHotkeyTestClient(t, srv.URL)
+			_, err := c.Projects.List(context.Background(), Page{})
+			var apiErr *APIError
+			if !errors.As(err, &apiErr) || apiErr.StatusCode != tc.status {
+				t.Fatalf("expected APIError %d, got %T %v", tc.status, err, err)
+			}
+			wantMsg := "request was redirected (" + strconv.Itoa(tc.status) + ") to " + tc.location
+			if apiErr.Message != wantMsg {
+				t.Fatalf("message: got %q want %q", apiErr.Message, wantMsg)
+			}
+			if followed.Load() != 0 {
+				t.Fatalf("redirect was followed: %d", followed.Load())
+			}
+		})
+	}
+
+	t.Run("stream and getText", func(t *testing.T) {
+		var followed atomic.Int32
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/next" {
+				followed.Add(1)
+				_, _ = w.Write([]byte("ok"))
+				return
+			}
+			w.Header().Set("Location", "/next")
+			w.WriteHeader(http.StatusFound)
+			_, _ = w.Write([]byte("redirect body"))
+		}))
+		defer srv.Close()
+		c := newHotkeyTestClient(t, srv.URL)
+		_, err := c.stream(context.Background(), http.MethodGet, "/stream", nil)
+		var apiErr *APIError
+		if !errors.As(err, &apiErr) || apiErr.StatusCode != http.StatusFound {
+			t.Fatalf("stream: expected APIError 302, got %T %v", err, err)
+		}
+		_, err = c.getText(context.Background(), "/text", nil)
+		apiErr = nil
+		if !errors.As(err, &apiErr) || apiErr.StatusCode != http.StatusFound {
+			t.Fatalf("getText: expected APIError 302, got %T %v", err, err)
+		}
+		if followed.Load() != 0 {
+			t.Fatalf("redirect was followed: %d", followed.Load())
+		}
+	})
+}
+
+func TestSignedWebSocketUpgradeRedirectNotFollowed(t *testing.T) {
+	isolateTargonEnv(t)
+	docSrv := testServiceDocument(t, bobSS58)
+	var followed atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/other") {
+			followed.Add(1)
+			_, _ = w.Write([]byte(`{}`))
+			return
+		}
+		w.Header().Set("Location", "/other")
+		w.WriteHeader(http.StatusFound)
+	}))
+	defer srv.Close()
+	c, err := New(Config{APIKey: "test-key", Org: "acme", BaseURL: srv.URL, Timeout: 5 * time.Second},
+		WithHotkeyURI("//Alice"),
+		WithReceiver(bobSS58),
+		WithServiceDocumentURL(docSrv.URL+"/gamma.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	_, err = c.Sandboxes.Terminals.Connect(ctx, "wrk-1", "term-1", ConnectTerminalOptions{Signed: true})
+	var apiErr *APIError
+	if !errors.As(err, &apiErr) || apiErr.StatusCode != http.StatusFound {
+		t.Fatalf("expected APIError 302, got %T %v", err, err)
+	}
+	if followed.Load() != 0 {
+		t.Fatalf("signed upgrade redirect was followed: %d", followed.Load())
+	}
+}

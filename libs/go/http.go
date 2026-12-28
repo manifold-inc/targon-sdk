@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/tls"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -44,6 +45,9 @@ func (t *retryTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 		}
 		resp, err := base.RoundTrip(cloned)
 		if err != nil {
+			if isNonRetryableTransportError(err) {
+				return nil, err
+			}
 			lastErr = err
 			if attempt == t.maxRetries {
 				return nil, err
@@ -66,6 +70,16 @@ func (t *retryTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 		return nil, lastErr
 	}
 	return base.RoundTrip(req)
+}
+
+// isNonRetryableTransportError reports errors raised while preparing a signed
+// request (missing/invalid receiver, validation failures) that a retry cannot
+// fix.
+func isNonRetryableTransportError(err error) bool {
+	var cfgErr *ConfigError
+	var valErr *ValidationError
+	var apiErr *APIError
+	return errors.As(err, &cfgErr) || errors.As(err, &valErr) || errors.As(err, &apiErr)
 }
 
 func (t *retryTransport) canRetryMethod(method string) bool {
@@ -169,13 +183,14 @@ func newHTTPClient(cfg Config, retries bool) *http.Client {
 // newSignedHTTPClient wraps base with btauth/1 signing below retryTransport so
 // every retry re-signs with a fresh nonce. Redirects are never followed for
 // signed requests and are surfaced as errors instead.
-func newSignedHTTPClient(cfg Config, base http.RoundTripper, signer Signer, receiver string, nonces *nonceSource, now func() time.Time, retries bool) *http.Client {
+func newSignedHTTPClient(cfg Config, base http.RoundTripper, signer Signer, receiver string, resolveReceiver func(context.Context) (string, error), nonces *nonceSource, now func() time.Time, retries bool) *http.Client {
 	signed := &btauthTransport{
-		base:     base,
-		signer:   signer,
-		receiver: receiver,
-		nonces:   nonces,
-		now:      now,
+		base:            base,
+		signer:          signer,
+		receiver:        receiver,
+		resolveReceiver: resolveReceiver,
+		nonces:          nonces,
+		now:             now,
 	}
 	var rt http.RoundTripper = signed
 	if retries && cfg.MaxRetries > 0 {
@@ -245,10 +260,31 @@ func (c *Client) doJSON(ctx context.Context, method, path string, query url.Valu
 	return c.handleJSON(resp, out)
 }
 
+// redirectError surfaces a 3xx response as an [APIError]. It is used on
+// clients that do not follow redirects (signed requests) so a redirect is never
+// mistaken for success.
+func redirectError(resp *http.Response) error {
+	if resp == nil || resp.StatusCode < 300 || resp.StatusCode >= 400 {
+		return nil
+	}
+	message := fmt.Sprintf("request was redirected (%d)", resp.StatusCode)
+	if loc := resp.Header.Get("Location"); loc != "" {
+		message += " to " + loc
+	}
+	return &APIError{
+		StatusCode: resp.StatusCode,
+		Message:    message,
+		RequestID:  resp.Header.Get("X-Request-Id"),
+	}
+}
+
 func (c *Client) handleJSON(resp *http.Response, out any) error {
 	raw, err := io.ReadAll(resp.Body)
 	if err != nil {
 		return &NetworkError{Message: "failed to read response", Cause: err}
+	}
+	if err := redirectError(resp); err != nil {
+		return err
 	}
 	if err := apiErrorFromResponse(resp, raw); err != nil {
 		return err
@@ -326,16 +362,8 @@ func (c *Client) doSignedJSON(ctx context.Context, method, rawURL string, body a
 	if err != nil {
 		return &NetworkError{Message: "failed to read response", Cause: err}
 	}
-	if resp.StatusCode >= 300 && resp.StatusCode < 400 {
-		message := fmt.Sprintf("signed request was redirected (%d)", resp.StatusCode)
-		if loc := resp.Header.Get("Location"); loc != "" {
-			message += " to " + loc
-		}
-		return &APIError{
-			StatusCode: resp.StatusCode,
-			Message:    message,
-			RequestID:  resp.Header.Get("X-Request-Id"),
-		}
+	if err := redirectError(resp); err != nil {
+		return err
 	}
 	if err := apiErrorFromResponse(resp, rawResp); err != nil {
 		return err
@@ -375,6 +403,10 @@ func (c *Client) stream(ctx context.Context, method, path string, query url.Valu
 	if err != nil {
 		return nil, &NetworkError{Message: "request failed", Cause: err}
 	}
+	if err := redirectError(resp); err != nil {
+		resp.Body.Close()
+		return nil, err
+	}
 	if resp.StatusCode >= 400 {
 		defer resp.Body.Close()
 		raw, _ := io.ReadAll(resp.Body)
@@ -402,6 +434,9 @@ func (c *Client) getText(ctx context.Context, path string, query url.Values) (st
 	raw, err := io.ReadAll(resp.Body)
 	if err != nil {
 		return "", &NetworkError{Message: "failed to read response", Cause: err}
+	}
+	if err := redirectError(resp); err != nil {
+		return "", err
 	}
 	if err := apiErrorFromResponse(resp, raw); err != nil {
 		return "", err

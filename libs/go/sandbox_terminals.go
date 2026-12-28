@@ -93,6 +93,7 @@ func (s *SandboxTerminalsService) Connect(ctx context.Context, workloadUID, term
 	}
 	headers := http.Header{}
 	dialCtx := ctx
+	dialClient := s.sandboxes.client.streamHTTP
 	// In hotkey-only mode streamHTTP carries btauthTransport and signs the
 	// upgrade itself; otherwise a Signed upgrade is signed here explicitly.
 	streamSigns := s.sandboxes.client.hotkeyMode
@@ -109,6 +110,9 @@ func (s *SandboxTerminalsService) Connect(ctx context.Context, workloadUID, term
 		receiver, err := s.sandboxes.client.Gamma.resolveSignerReceiver(ctx)
 		if err != nil {
 			return nil, err
+		}
+		if s.sandboxes.client.upgradeHTTP != nil {
+			dialClient = s.sandboxes.client.upgradeHTTP
 		}
 		if streamSigns {
 			dialCtx = withBtauthReceiver(ctx, receiver)
@@ -156,13 +160,16 @@ func (s *SandboxTerminalsService) Connect(ctx context.Context, workloadUID, term
 		}
 	}
 	conn, response, err := websocket.Dial(dialCtx, rawURL, &websocket.DialOptions{
-		HTTPClient: s.sandboxes.client.streamHTTP,
+		HTTPClient: dialClient,
 		HTTPHeader: headers,
 	})
 	if err != nil {
 		if response != nil {
 			defer response.Body.Close()
 			raw, _ := io.ReadAll(response.Body)
+			if redirErr := redirectError(response); redirErr != nil {
+				return nil, redirErr
+			}
 			if apiErr := apiErrorFromResponse(response, raw); apiErr != nil {
 				if !options.UseBearer && !options.Signed && response.StatusCode == http.StatusUnauthorized {
 					var base *APIError

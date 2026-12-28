@@ -65,6 +65,32 @@ func TestKeypairFromURIAndSeed(t *testing.T) {
 	}
 }
 
+// Pinned from @polkadot/keyring 14.0.3 (offline), which uses the reference
+// Substrate sr25519 hard/soft HDKD derivation. These cover soft junctions,
+// multi-junction paths, and numeric hard junctions beyond //Alice and //Bob.
+func TestSr25519DerivedAddressPins(t *testing.T) {
+	const mnemonic = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about"
+	cases := map[string]string{
+		"//Alice//stash":     "5GNJqTPyNqANBkUVMN1LPPrxXnFouWXoe2wNSmmEoLctxiZY",
+		"//Alice/soft":       "5C8PhJPLE54x23RjmqBcEEnALryCDWdTJM5xLaoL9W8XEpnt",
+		"//Alice//0":         "5Dc96kiTPTfZHmq6yTFSqejJzfUNfQQjneNesRWf9MDppJsd",
+		"//Bob//0":           "5FucGphioymmpRDbfjzVnbaxzCXQAwLcV3foFJdG9TLtR2iU",
+		"//Alice/soft//hard": "5E2B3eUBkvnGakUuHBXHpfRURYWgCXaUPdxrVtXMMHLYNV3b",
+		mnemonic + "/soft":   "5CnncmpEwiXZ6NwSoMKJEXzuXS3McuBgyw95jqPnpboek17x",
+	}
+	for uri, want := range cases {
+		t.Run(uri, func(t *testing.T) {
+			kp, err := KeypairFromURI(uri, SchemeSr25519)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if kp.SS58Address() != want {
+				t.Fatalf("ss58: got %s want %s", kp.SS58Address(), want)
+			}
+		})
+	}
+}
+
 func TestParseSchemeRejections(t *testing.T) {
 	for _, name := range []string{"hashed", "hashed-ed25519"} {
 		_, err := ParseScheme(name)

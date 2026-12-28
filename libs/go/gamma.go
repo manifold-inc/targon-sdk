@@ -95,6 +95,9 @@ func (s *GammaService) fetchServiceDocument(ctx context.Context, docURL string) 
 	if len(raw) > MaxServiceDocumentBytes {
 		return nil, &ValidationError{Message: "service document exceeds the 8 MiB limit", Field: "service_document"}
 	}
+	if err := redirectError(resp); err != nil {
+		return nil, err
+	}
 	if err := apiErrorFromResponse(resp, raw); err != nil {
 		return nil, err
 	}

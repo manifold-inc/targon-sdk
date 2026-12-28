@@ -203,12 +203,21 @@ type btauthTransport struct {
 	base     http.RoundTripper
 	signer   Signer
 	receiver string
-	nonces   *nonceSource
-	now      func() time.Time
+	// resolveReceiver returns the receiver hotkey for this request when the
+	// context carries no per-request override (defaults pinned Targon hotkey;
+	// validates/adopts against the service document when configured).
+	resolveReceiver func(context.Context) (string, error)
+	nonces          *nonceSource
+	now             func() time.Time
 }
 
 func (t *btauthTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	body, err := requestBodyBytes(req)
+	// RoundTripper must close the caller's original request body, including on
+	// the GetBody path where requestBodyBytes does not consume req.Body.
+	if req.Body != nil {
+		_ = req.Body.Close()
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -235,7 +244,17 @@ func (t *btauthTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 		nonces = &nonceSource{}
 	}
 	nonce := nonces.next(now().UnixNano())
-	receiver := btauthReceiverFromContext(req.Context(), t.receiver)
+	receiver, ok := btauthReceiverFromContext(req.Context())
+	if !ok {
+		if t.resolveReceiver != nil {
+			receiver, err = t.resolveReceiver(req.Context())
+			if err != nil {
+				return nil, err
+			}
+		} else {
+			receiver = t.receiver
+		}
+	}
 	headers, err := SignRequest(t.signer, method, out.URL.RequestURI(), body, nonce, receiver)
 	if err != nil {
 		return nil, err
@@ -262,13 +281,13 @@ func withBtauthReceiver(ctx context.Context, receiver string) context.Context {
 	return context.WithValue(ctx, btauthReceiverContextKey{}, receiver)
 }
 
-func btauthReceiverFromContext(ctx context.Context, fallback string) string {
+func btauthReceiverFromContext(ctx context.Context) (string, bool) {
 	if ctx != nil {
 		if v, ok := ctx.Value(btauthReceiverContextKey{}).(string); ok {
-			return v
+			return v, true
 		}
 	}
-	return fallback
+	return "", false
 }
 
 // requestBodyBytes returns the exact request body bytes and makes sure req can
