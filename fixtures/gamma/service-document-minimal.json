@@ -1,0 +1,16 @@
+{
+  "version": 1,
+  "publishers": [
+    {
+      "netuid": 4,
+      "hotkey": "5ERJLYPFSqWb7pv2NF64AnGjz5dL6DmJrsQ9WjiWy7ANrsJ8"
+    }
+  ],
+  "payments": [
+    {
+      "type": "gamma",
+      "signature": "btauth/1",
+      "balance": "https://api.targon.com/tha/v3/me/balance"
+    }
+  ]
+}

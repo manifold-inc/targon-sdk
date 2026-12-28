@@ -1,0 +1,11 @@
+{
+  "version": 1,
+  "name": "Missing Publishers",
+  "payments": [
+    {
+      "type": "gamma",
+      "signature": "btauth/1",
+      "balance": "https://example.com/balance"
+    }
+  ]
+}

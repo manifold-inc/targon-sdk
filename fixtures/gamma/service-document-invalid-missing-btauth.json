@@ -1,0 +1,16 @@
+{
+  "version": 1,
+  "name": "Missing Btauth Signature",
+  "publishers": [
+    {
+      "netuid": 4,
+      "hotkey": "5ERJLYPFSqWb7pv2NF64AnGjz5dL6DmJrsQ9WjiWy7ANrsJ8"
+    }
+  ],
+  "payments": [
+    {
+      "type": "gamma",
+      "balance": "https://example.com/balance"
+    }
+  ]
+}

@@ -1,0 +1,25 @@
+{
+  "version": 1,
+  "name": "Targon",
+  "description": "Rent confidential GPUs on Targon with SN4 gamma. Spend gamma at this service from a hotkey to credit that hotkey's account ($1 per gamma), then call the API with btauth/1 requests signed by the same hotkey. Existing Targon orgs can instead transfer gamma to their org wallet address.",
+  "docs": "https://docs.targon.com/guides/how-to-pay#gamma",
+  "payments": [
+    {
+      "type": "gamma",
+      "signature": "btauth/1",
+      "balance": "https://api.targon.com/tha/v3/me/balance"
+    }
+  ],
+  "services": [
+    {
+      "type": "openapi",
+      "endpoint": "https://targon.com/bittensor/openapi.json"
+    }
+  ],
+  "publishers": [
+    {
+      "netuid": 4,
+      "hotkey": "5ERJLYPFSqWb7pv2NF64AnGjz5dL6DmJrsQ9WjiWy7ANrsJ8"
+    }
+  ]
+}
