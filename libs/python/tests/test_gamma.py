@@ -431,6 +431,43 @@ def test_per_call_receiver_override_validates_against_custom_document():
         client.close()
 
 
+def test_unsigned_balance_validates_receiver_against_document():
+    other_doc = load_fixture("service-document-other-publisher.json")
+    samples = load_fixture("balance-samples.json")
+    client = Client(
+        api_key="pat_test",
+        base_url="https://api.test",
+        hotkey=ALICE,
+        service_document_url="https://example.test/gamma.json",
+    )
+    try:
+        client.signed_session.request = Mock(return_value=RawResponse(200, other_doc))
+        client.session.request = Mock(return_value=RawResponse(200, samples["full"]))
+        with pytest.raises(ServiceDocumentError):
+            client.gamma.balance()
+        client.session.request.assert_not_called()
+    finally:
+        client.close()
+
+    matching = Client(
+        api_key="pat_test",
+        base_url="https://api.test",
+        hotkey=ALICE,
+        service_hotkey=ALICE,
+        service_document_url="https://example.test/gamma.json",
+    )
+    try:
+        matching.signed_session.request = Mock(return_value=RawResponse(200, other_doc))
+        matching.session.request = Mock(return_value=RawResponse(200, samples["full"]))
+        matching.signed_session.send = Mock()
+        balance = matching.gamma.balance()
+        assert balance.credited_usd == Decimal("5.00")
+        assert matching.session.request.call_count == 1
+        matching.signed_session.send.assert_not_called()
+    finally:
+        matching.close()
+
+
 def test_receiver_rule_default_config_trusts_pinned_receiver_without_fetch():
     client = _client(sign_requests=True)
     try:

@@ -445,17 +445,15 @@ class GammaClient(BaseHTTPClient):
         receiver_ss58: Optional[str] = None,
         *,
         netuid: Optional[int] = None,
-        require_document: bool = False,
     ) -> str:
-        """Resolve and validate the receiver hotkey for a signed request.
+        """Resolve and validate the receiver hotkey for a request.
 
         Targon's pinned ``5ERJ…rsJ8`` is trusted without fetching a document
         when the client uses the default service-document URL and no custom
-        receiver is configured. When a document has been fetched, a custom
-        document URL or receiver is configured, or ``require_document`` is
-        set, the receiver must appear in the document's ``publishers``
-        (matching ``netuid`` when given) or ``ServiceDocumentError`` is
-        raised.
+        receiver is configured. When a document has been fetched or a custom
+        document URL or receiver is configured, the receiver must appear in
+        the document's ``publishers`` (matching ``netuid`` when given) or
+        ``ServiceDocumentError`` is raised.
         """
         config = self.client.config
         explicit = receiver_ss58 if receiver_ss58 is not None else config.service_hotkey
@@ -472,8 +470,7 @@ class GammaClient(BaseHTTPClient):
             config.service_document_url != DEFAULT_SERVICE_DOCUMENT_URL
         )
         needs_document = (
-            require_document
-            or self._document is not None
+            self._document is not None
             or custom_document_url
             or config.service_hotkey is not None
             or (explicit is not None and receiver != DEFAULT_SERVICE_HOTKEY)
@@ -556,10 +553,8 @@ class GammaClient(BaseHTTPClient):
         validate_service_url(url, field_name="balance_url")
         url = _with_hotkey_query(url, resolved_hotkey)
 
+        receiver = self.signing_receiver(service_hotkey)
         use_signed = config.sign_requests if signed is None else bool(signed)
-        receiver = None
-        if service_hotkey is not None and document is not None:
-            document.require_publisher(service_hotkey)
         if use_signed:
             if signer is None:
                 raise ConfigurationError(
@@ -572,7 +567,6 @@ class GammaClient(BaseHTTPClient):
                     f"hotkey ({signer.ss58_address})",
                     config_key="hotkey",
                 )
-            receiver = self.signing_receiver(service_hotkey)
 
         data = self._request(
             "GET",
