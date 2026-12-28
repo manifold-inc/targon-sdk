@@ -219,6 +219,103 @@ The former direct resource aliases (`read_file`, `write_file`,
 above; use `client.sandboxes.create(SandboxCreateParams(...))` for the service
 form.
 
+## Gamma payments (`btauth/1`)
+
+Pay Targon with Bittensor SN4 gamma instead of an API key. Native crypto
+bindings ship in the optional `btauth` extra (prebuilt wheels for Linux
+x86_64/aarch64 and macOS arm64 on CPython 3.9–3.12; on macOS CPython 3.9/3.10
+the bindings build from source and need a Rust toolchain):
+
+```bash
+pip install "targon-sdk[btauth]"
+```
+
+### Fund a hotkey on chain
+
+Gamma is held in deposits keyed by `(netuid, hotkey)`; use a fresh hotkey for
+each deposit and never a staking hotkey or coldkey. Using `btcli`:
+
+```bash
+# 1. Mint gamma into a deposit at HOTKEY (TAO is valued at the oracle price;
+#    1 gamma = $1). To fund from an existing gamma balance instead:
+#    btcli gamma deposit --netuid 4 --hotkey HOTKEY --amount-gamma 5
+btcli gamma mint --netuid 4 --hotkey HOTKEY --amount-tao 5
+
+# 2. Spend gamma at the Targon service hotkey. Spend is fee-free, at least
+#    0.1 gamma unless it empties the deposit, and within the deposit's daily
+#    spend cap. The first spend credits $1 per gamma to the hotkey account,
+#    usually within a couple of minutes.
+btcli gamma spend --netuid 4 \
+  --service-hotkey 5ERJLYPFSqWb7pv2NF64AnGjz5dL6DmJrsQ9WjiWy7ANrsJ8 \
+  --amount-gamma 5 \
+  -H HOTKEY
+
+# 3. Check the deposit, published service document and credited balance.
+btcli gamma show --netuid 4 --hotkey HOTKEY
+btcli service show --netuid 4
+btcli service balance --netuid 4 -H HOTKEY
+```
+
+### Signed requests in Python
+
+```python
+from targon import Client, HotkeyLoadError, InsufficientBalanceError, KeypairSigner
+
+signer = KeypairSigner.from_uri("//Alice")  # dev key; use a wallet in production
+
+client = Client(
+    signer=signer,
+    # Optional: override the receiver hotkey (defaults to the service
+    # document's publisher, Targon's 5ERJ…rsJ8).
+    # service_hotkey="5ERJLYPFSqWb7pv2NF64AnGjz5dL6DmJrsQ9WjiWy7ANrsJ8",
+    sign_requests=True,
+)
+
+document = client.gamma.service_document()
+print(document.publisher_hotkeys(netuid=4))
+print(document.balance_url)
+
+balance = client.gamma.balance()  # Decimal USD strings, no floats
+print(balance.credited_usd, balance.used_usd, balance.remaining_usd)
+```
+
+Signing sources accepted by `Client(...)` and `Client.from_env(...)`:
+
+- `signer=` any object with `ss58_address`, `scheme` (`sr25519` or `ed25519`)
+  and `sign(payload) -> bytes` (for example a `bittensor` keypair)
+- `wallet_name=` / `hotkey_name=` (default `default`) / `wallet_path=` (default
+  `~/.bittensor/wallets`, or `TARGON_WALLET_PATH`)
+- `uri="//Alice"` or a BIP-39 mnemonic SURI (sr25519 only)
+- `mnemonic=` with optional `mnemonic_passphrase=`
+- `seed=` raw 32-byte mini-secret hex (or bytes)
+
+`TARGON_HOTKEY`, `TARGON_SERVICE_HOTKEY`, `TARGON_SERVICE_DOCUMENT_URL` and
+`TARGON_BALANCE_URL` override the corresponding options. Wallet keyfiles that
+are encrypted, hashed, ECDSA or post-quantum are rejected with
+`HotkeyLoadError`/`UnsupportedCryptoTypeError` instead of being silently
+mis-signed. ed25519 is supported for signing and verification from a seed or
+keyfile; ed25519 SURI derivation is rejected.
+
+Hotkey mode sends **no** `Authorization` header. When neither `org=` nor
+`TARGON_ORG`/profile org is set, the client uses the signer's ss58 address as
+the organization slug as-is (overridable; backend confirmation pending).
+
+Signed requests:
+
+- Sign the exact payload bytes (`btauth/1`, 8 `\n`-joined lines, no trailing
+  newline). Never sign `<Bytes>…</Bytes>`-wrapped payloads.
+- Use no-retry transport and never follow redirects; 401/402/403 are never
+  retried. 429/5xx and connection errors retry only idempotent methods with a
+  fresh nonce; non-idempotent POST/PUT/PATCH/DELETE require `retry=True`.
+- 402 raises `InsufficientBalanceError`; 401 raises `BittensorAuthError` with
+  the backend `reason` preserved on `.reason`.
+
+For arbitrary HTTP calls use `client.signed_headers(method, path, body=...)`
+or `client.request_signed(method, path_or_url, json=...)`. Verification helpers
+(`verify_request`) are client-side; replay protection is the server's job.
+btauth/1 on sandbox terminal WebSockets (`connect(..., signed=True)`) is
+**experimental** and unconfirmed by the backend.
+
 ## Migration from v3
 
 - Replace generic workload creation and deployment with the typed VM, Bare

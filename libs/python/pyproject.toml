@@ -33,6 +33,11 @@ dependencies = [
 sandbox = [
     "websockets>=12",
 ]
+btauth = [
+    "py-sr25519-bindings>=0.2.4",
+    "py-ed25519-zebra-bindings>=1.3.0",
+    "py-bip39-bindings>=0.3.0",
+]
 dev = [
     "black>=24.0",
     "flake8>=6.0",
@@ -40,6 +45,9 @@ dev = [
     "pytest>=8.0",
     "types-requests",
     "websockets>=12",
+    "py-sr25519-bindings>=0.2.4",
+    "py-ed25519-zebra-bindings>=1.3.0",
+    "py-bip39-bindings>=0.3.0",
 ]
 
 [tool.setuptools]
