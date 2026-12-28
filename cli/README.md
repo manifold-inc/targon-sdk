@@ -19,6 +19,9 @@ The binary is produced at `target/release/targon`.
 targon --help
 ```
 
+Top-level commands include `auth`, `profile`, `org`, `vm`, `bm`, `workload`,
+`balance`, `gamma` (`balance|service|sign`), `inventory`, and `region`.
+
 The v3 API scopes workloads, projects, and SSH keys to an
 organization. Authenticate, select an organization, and optionally select a
 default project:
@@ -41,11 +44,14 @@ method, target, body hash and a single-use nonce), naming the service hotkey as
 the receiver.
 
 ```bash
-# Pick a wallet from ~/.bittensor/wallets
-targon auth login --wallet gamma --hotkey-name default --receiver <SERVICE_HOTKEY_SS58>
+# Pick a wallet from ~/.bittensor/wallets (receiver defaults to the Targon service hotkey)
+targon auth login --wallet gamma --hotkey-name default
 
-# Or paste the secret: mnemonic, 0x seed, or //URI
+# Or paste the secret: mnemonic, 0x seed, or //URI (sr25519, the default scheme)
 targon auth login --hotkey "<MNEMONIC>"
+
+# ed25519 takes a 0x-prefixed 32-byte seed (no //URI or mnemonic derivation)
+targon auth login --hotkey 0x<64_HEX_SEED> --scheme ed25519
 
 # API token (bearer)
 targon auth login --api-key <TOKEN>
@@ -68,6 +74,179 @@ also be supplied with `TARGON_SERVICE_HOTKEY`.
 Credentials live in `~/.targon/credentials-<profile>` as JSON at mode 0600. A
 file holding only a bare API token, as older versions wrote it, is still read
 as a bearer token.
+
+The receiver (the service hotkey gamma is spent at) is resolved in this order:
+`--receiver`, `TARGON_SERVICE_HOTKEY`, the profile's saved `service_hotkey`,
+then the pinned default Targon service hotkey
+`5ERJLYPFSqWb7pv2NF64AnGjz5dL6DmJrsQ9WjiWy7ANrsJ8`. The pinned default is
+trusted as-is, without fetching `gamma.json`, when no service-document URL and
+no other receiver is configured. Whenever a service document is fetched, or a
+service-document URL (`--service-url`, `TARGON_SERVICE_URL`, or the profile's
+`service_url`) or a different receiver is configured, the receiver is validated
+against that document's `publishers` — a configured receiver must be listed,
+an unset receiver adopts the document's sole publisher, and a mismatch is an
+error. An explicit `--service-url` also stores the URL on the profile.
+
+### Wallets
+
+`targon auth login --wallet <name>` (or `--wallet-path <DIR>`, or
+`TARGON_WALLET_PATH`) reads `~/.bittensor/wallets/<wallet>/hotkeys/<hotkey>`
+without copying the secret. The signing scheme comes from the file's
+`cryptoType` (`0` ed25519, `1` sr25519; a numeric string is accepted too) or
+`signingScheme` (`sr25519` / `ed25519`); the secret comes from `secretPhrase`
+(Substrate BIP-39 derivation), `secretSeed`, or an ed25519 `privateKey`, and
+`ss58Address` is cross-checked against the derived key. ECDSA (`2`), hashed
+(`4`, `6`) and post-quantum (`7`–`13`) keys are rejected with an explicit
+error, as are encrypted wallet files.
+
+## Gamma payments (`btauth/1`)
+
+Gamma is Targon's USD-denominated credit on Bittensor subnet 4 (`1 gamma =
+$1`), paid to the service hotkey. The CLI signs requests with `btauth/1`,
+reads the service document and balance, and maps HTTP 402/401 to typed
+errors with distinct exit codes. It never touches the chain: minting and
+spending gamma are `btcli` operations (below).
+
+Defaults, each overridable:
+
+- Service document: `https://targon.com/bittensor/gamma.json` (`--service-url`,
+  `TARGON_SERVICE_URL`, or a profile saved with `targon gamma service --use`)
+- Service hotkey (netuid 4, the `btauth/1` receiver):
+  `5ERJLYPFSqWb7pv2NF64AnGjz5dL6DmJrsQ9WjiWy7ANrsJ8` (`--receiver`,
+  `TARGON_SERVICE_HOTKEY`, or the profile's `service_hotkey`)
+- Balance URL: the gamma payment's `balance` field in the service document
+  (currently `https://api.targon.com/tha/v3/me/balance`)
+
+```bash
+# Inspect and validate the service document; --use saves the URL and receiver
+targon gamma service
+targon gamma service --url https://targon.com/bittensor/gamma.json --use
+
+# Spendable USD balance for a hotkey (unsigned when no hotkey is logged in)
+targon gamma balance
+targon gamma balance --hotkey 5GrwvaEF5zXb26Fz9rcQpDWS57CtERHpNehXCPcNoHGKutQY
+targon gamma balance --balance-url https://api.targon.com/tha/v3/me/balance --json
+
+# Build a btauth/1 signed request without sending it
+targon gamma sign --method POST --target '/generate?stream=false' \
+  --body '{"prompt": "hello"}' --json
+```
+
+- `targon gamma balance` fetches the service document (`--service-url`,
+  `TARGON_SERVICE_URL`, the profile's `service_url`, else
+  `https://targon.com/bittensor/gamma.json`), validates its `btauth/1` gamma
+  payment (8 MiB document cap), resolves the receiver against `publishers` and
+  reads the payment's `balance` URL. With `--balance-url` the document is not
+  fetched unless a receiver other than the pinned default or a service-document
+  URL is configured. Existing query parameters on the balance URL are preserved
+  and `hotkey=<ss58>` is appended. Without a hotkey login the request is
+  unauthenticated; with one it is signed with the resolved receiver and sends
+  no `Authorization` header. Every USD field (`credited_usd`, `used_usd`,
+  `remaining_usd`) is optional and only printed when present; unknown fields
+  pass through `--json`.
+- `targon gamma service` fetches the document over HTTPS (plain HTTP is only
+  allowed on loopback for local mock servers), resolves relative URLs against
+  the document URL, validates the gamma payment (`"signature": "btauth/1"`,
+  a `balance` URL, at least one valid publisher) and resolves the receiver
+  against `publishers`. Unknown fields, services and payment types are kept.
+- `targon gamma sign` requires a hotkey credential and prints the eight-line
+  payload, the `0x`-prefixed lowercase hex signature and the
+  `X-Bittensor-*` headers. It signs locally with the pinned default receiver
+  when no service-document URL or other receiver is configured; otherwise it
+  fetches the configured (or default) service document and validates the
+  receiver against `publishers` first. `--body` accepts literal text, `@FILE`
+  or `@-` (stdin); `--nonce <UNIX_NANOS>` pins the nonce; `--json` prints
+  `{method, target, body_sha256, scheme, nonce, sender, receiver, payload,
+  signature, headers}`.
+
+### Signed requests
+
+The signature covers the UTF-8 bytes of eight `\n`-joined lines with no
+trailing newline:
+
+```
+btauth/1
+<scheme: sr25519 | ed25519>
+<uppercase HTTP method>
+<percent-encoded path + ?query exactly as sent>
+<sha256 of the raw body bytes, lowercase hex>
+<nonce: unix nanoseconds, decimal>
+<sender hotkey ss58>
+<receiver hotkey ss58, or "-" if unbound>
+```
+
+Headers: `X-Bittensor-Version: 1`, `X-Bittensor-Hotkey`,
+`X-Bittensor-Receiver`, `X-Bittensor-Nonce`, `X-Bittensor-Signature`
+(`0x` + 128 lowercase hex digits), and `X-Bittensor-Crypto: ed25519` for
+ed25519 only — omitted for sr25519. sr25519 signs with the Substrate signing
+context; ed25519 is plain RFC 8032 (deterministic).
+
+Targon's live API currently accepts **sr25519 only** and rejects ed25519 and
+unknown schemes with `401 INVALID_SIGNATURE_HEADERS`; ed25519 signing and
+verification exist for protocol conformance. In hotkey mode:
+
+- `Authorization` is never sent.
+- The signed target is the wire path plus query, and the body hash is computed
+  from the bytes actually sent.
+- Every attempt, including a retry, gets a fresh nonce. Only `GET`/`HEAD` are
+  retried (429/500/502/503/504, at most 2 retries); `POST`/`PUT`/`PATCH`/
+  `DELETE` and 401/402/403 are never retried.
+- Redirects are not followed: a signed 3xx is reported as an error.
+- The default organization for hotkey-scoped commands is the signer's ss58
+  address (pending backend confirmation), overridable with `--org` or
+  `TARGON_ORG`.
+
+### Exit codes
+
+| Code | Meaning |
+|---|---|
+| 0 | Success |
+| 1 | Other API or I/O error |
+| 2 | Configuration or credential error, bad service document, not interactive |
+| 3 | Not authenticated, or HTTP 401/403 (the server's `reason` is preserved) |
+| 4 | HTTP 404 |
+| 5 | HTTP 402 insufficient balance (the error names the reason and `targon gamma balance`) |
+| 130 | Cancelled |
+
+With `--json`, errors print `{"error": "...", "exit_code": N}` on stderr.
+
+### Chain steps with `btcli`
+
+Gamma lives in per-hotkey deposits owned by a coldkey. Mint or spend gamma
+with `btcli` (the CLI itself never calls the chain); then log the hotkey in
+with `targon auth login --wallet <WALLET> --hotkey-name <HOTKEY>`:
+
+```bash
+# Create a spending hotkey, or use an existing one (never a staking hotkey or coldkey)
+btcli wallet new-hotkey -H <HOTKEY_NAME>
+
+# Mint gamma on SN4 by burning alpha bought with TAO ($1 per gamma)
+btcli gamma mint --netuid 4 --hotkey <HOTKEY_NAME> --amount-tao 10
+
+# Or deposit existing gamma from your coldkey's SN4 balance into the deposit
+btcli gamma deposit --netuid 4 --hotkey <HOTKEY_NAME> --amount-gamma 5
+
+# Spend gamma at Targon's SN4 service hotkey. The first spend creates the
+# hotkey's Targon account and credits it $1 per gamma; later spends add to it.
+btcli gamma spend --netuid 4 \
+  --service-hotkey 5ERJLYPFSqWb7pv2NF64AnGjz5dL6DmJrsQ9WjiWy7ANrsJ8 \
+  --amount-gamma 5 -H <HOTKEY_NAME>
+
+# Inspect the service and the deposit
+btcli query services --netuid 4
+btcli service show --netuid 4 --service-hotkey 5ERJLYPFSqWb7pv2NF64AnGjz5dL6DmJrsQ9WjiWy7ANrsJ8
+btcli gamma list
+btcli gamma show --netuid 4 --hotkey <HOTKEY_NAME>
+```
+
+Spends are fee-free and must be at least 0.1 gamma unless the spend empties
+the deposit; gamma cannot be converted back into alpha or TAO. Credits belong
+to the hotkey's own Targon account, not to an existing organization. A deposit
+is controlled by the hotkey's coldkey, which can cap daily spending with
+`btcli gamma set-cap --netuid 4 --hotkey <HOTKEY_NAME> --daily-spend-cap-gamma 20`.
+
+Shared, language-neutral test vectors for `btauth/1` and the service document
+live in [`fixtures/gamma`](../fixtures/gamma/README.md).
 
 ## Profiles
 
