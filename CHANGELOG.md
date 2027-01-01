@@ -15,11 +15,14 @@ Component releases use prefixed tags (`cli/vX.Y.Z`, `python/vX.Y.Z`, …).
 - Added `targon inventory --reserved` to list the organization's reservations, one per row, with status, workload and end date.
 - Added each reservation's end date and the deploy command for a free one to `targon inventory get`.
 - Added SKU labels (for example `Spot Instance`) to `targon inventory`, `targon inventory get` and `--json`.
+- Added reserved rows to the resource picker of `targon vm deploy` and `targon bm deploy`; picking one deploys on a free reservation.
 
 ### Changed
 - `targon inventory --available` keeps SKUs the organization has a free reservation on, even when on-demand capacity is sold out.
 - `targon inventory` replaces the `VCPU` column with `CPU` (vendor) and `CORES`, counted in cores instead of millicores. Piped output keeps `CORES` in the old `VCPU` position and appends `CPU` and `GPU_VENDOR`.
 - `targon inventory` groups SKUs by GPU vendor and model (`NVIDIA B300`) instead of the resource pool (`NVIDIA-B300-1536G`).
+- The resource picker of `targon vm deploy` and `targon bm deploy` shows the SKU, GPU, CPU vendor, cores, memory, price and stock in columns instead of the display name, and lists the organization's inventory, including SKUs granted to it alone.
+- `targon vm deploy` and `targon bm deploy` take the SKU from `--reservation` when `--resource` is not given.
 
 ## [cli/4.3.0] - 2026-12-18
 ### Added

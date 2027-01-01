@@ -18,7 +18,7 @@ pub mod workload;
 use colored::Colorize;
 
 use crate::client::pagination::Page;
-use crate::client::types::{Inventory, InventoryFilter, Workload};
+use crate::client::types::{Inventory, Workload};
 use crate::client::Client;
 use crate::error::{CliError, Result};
 use crate::output::{format, palettes, prompt, style, OutputFormat};
@@ -69,50 +69,10 @@ impl Context {
     }
 }
 
-pub async fn select_resource(ctx: &Context, resource_type: &str) -> Result<String> {
-    select_resource_in_region(ctx, resource_type, None).await
-}
-
-pub async fn select_resource_in_region(
-    ctx: &Context,
-    resource_type: &str,
-    region: Option<&str>,
-) -> Result<String> {
-    let items: Vec<_> = ctx
-        .client
-        .inventory()
-        .list(&InventoryFilter {
-            resource_type: Some(resource_type.to_string()),
-            region: region.map(str::to_string),
-            ..Default::default()
-        })
-        .await?
-        .into_iter()
-        .filter(|i| i.available > 0)
-        .collect();
-    if items.is_empty() {
-        return Err(CliError::Config(
-            "no inventory available to select".to_string(),
-        ));
-    }
-    let labels: Vec<String> = items
-        .iter()
-        .map(|i| {
-            format!(
-                "{:<24} {:>11}   {}",
-                i.display_name,
-                format::cost_per_hour(i.cost_per_hour),
-                format::gpu_spec(inventory::gpu_label(&i.spec).as_deref(), i.spec.gpu_count),
-            )
-        })
-        .collect();
-    let idx = prompt::select("Select a resource", &labels)?;
-    Ok(items[idx].name.clone())
-}
-
 /// Best-effort inventory lookup so confirmation prompts can show the exact
 /// hourly cost before spending money. Failures are swallowed — pricing is
-/// display-only here.
+/// display-only here. It reads the organization's inventory, which also
+/// lists the SKUs granted to it alone.
 pub(crate) async fn resource_pricing(
     ctx: &Context,
     resource_name: &str,
@@ -127,13 +87,7 @@ pub(crate) async fn resource_pricing_in_region(
     resource_type: &str,
     region: Option<&str>,
 ) -> Option<Inventory> {
-    ctx.client
-        .inventory()
-        .list(&InventoryFilter {
-            resource_type: Some(resource_type.to_string()),
-            region: region.map(str::to_string),
-            ..Default::default()
-        })
+    inventory::fetch_one(ctx, resource_type, None, region)
         .await
         .ok()?
         .into_iter()

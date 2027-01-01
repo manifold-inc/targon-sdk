@@ -6,7 +6,7 @@ use crate::client::types::{
     BmConfigInput, CreateWorkloadRequest, ReinstallWorkloadRequest, WorkloadOperationResponse,
     WorkloadType,
 };
-use crate::commands::{self, workload, Context};
+use crate::commands::{self, inventory, workload, Context};
 use crate::error::{CliError, Result};
 use crate::output::{format, palettes, progress, prompt, style, table};
 
@@ -377,11 +377,14 @@ async fn build_request(
             select_image(ctx).await?
         }
     };
-    let resource_name = match spec.resource {
-        Some(resource) => resource,
+    let (resource_name, reservation) = match spec.resource {
+        Some(resource) => (resource, spec.reservation),
         None => {
             prompt::require_tty("--resource")?;
-            commands::select_resource_in_region(ctx, "bm", Some(&region)).await?
+            let choice =
+                inventory::pick_resource(ctx, "bm", Some(&region), spec.reservation.as_deref())
+                    .await?;
+            (choice.name, choice.reservation)
         }
     };
     let ssh_keys = if !spec.ssh_key.is_empty() {
@@ -400,7 +403,7 @@ async fn build_request(
     req.project_id = ctx.project(spec.project);
     req.ssh_keys = ssh_keys;
     req.region = Some(region.clone());
-    req.reservation_uid = spec.reservation;
+    req.reservation_uid = reservation;
     if hostname.is_some() {
         req.bm_config = Some(BmConfigInput { hostname });
     }
