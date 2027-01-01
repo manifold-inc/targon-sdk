@@ -154,6 +154,12 @@ targon vm deploy --name train-1 --image ubuntu-24.04-noble \
 `--available` to list only the free ones. Piped, `targon inventory` carries the
 counts in the `RESERVED` and `RESERVED_FREE` columns.
 
+The interactive resource picker of `targon vm deploy` and `targon bm deploy`
+lists the SKUs with a free reservation first, marked `reserved · 2 free`.
+Picking one of those rows deploys on a free reservation; picking the SKU's
+plain row below uses on-demand capacity. With `--reservation` and no
+`--resource`, the SKU is taken from the reservation and the picker is skipped.
+
 The organization is resolved in this order:
 
 1. `--org <slug>` for a one-off command

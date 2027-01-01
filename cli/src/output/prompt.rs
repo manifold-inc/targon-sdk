@@ -1,7 +1,7 @@
 use std::io::IsTerminal;
 
-use dialoguer::console::{style, Style};
-use dialoguer::theme::ColorfulTheme;
+use dialoguer::console::{style, Style, Term};
+use dialoguer::theme::{ColorfulTheme, Theme};
 use dialoguer::{Confirm, Input, MultiSelect, Password, Select};
 
 use crate::error::{CliError, Result};
@@ -92,6 +92,45 @@ pub fn select(prompt: &str, items: &[String]) -> Result<usize> {
         .default(0)
         .interact()
         .map_err(map_err)
+}
+
+/// Columns of the terminal the prompts are drawn on.
+pub fn width() -> usize {
+    usize::from(Term::stderr().size().1)
+}
+
+/// A select whose items are rows of a table. dialoguer draws nothing between
+/// its prompt and its items, so the prompt and the column header are drawn
+/// here, and replaced by the prompt with `answers[picked]` once a row is
+/// chosen.
+pub fn select_table(
+    prompt: &str,
+    header: &str,
+    rows: &[String],
+    answers: &[String],
+) -> Result<usize> {
+    let term = Term::stderr();
+    let theme = theme();
+    let mut question = String::new();
+    let mut answered = String::new();
+    // Writing into a String cannot fail.
+    let _ = theme.format_select_prompt(&mut question, prompt);
+    term.write_line(&question)?;
+    term.write_line(&format!(
+        "  {}",
+        style(header).for_stderr().color256(DIM_256)
+    ))?;
+
+    let picked = Select::with_theme(&theme)
+        .items(rows)
+        .default(0)
+        .interact_on(&term)
+        .map_err(map_err)?;
+
+    term.clear_last_lines(2)?;
+    let _ = theme.format_select_prompt_selection(&mut answered, prompt, &answers[picked]);
+    term.write_line(&answered)?;
+    Ok(picked)
 }
 
 pub fn multi_select(prompt: &str, items: &[String]) -> Result<Vec<usize>> {

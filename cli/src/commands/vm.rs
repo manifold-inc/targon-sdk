@@ -2,7 +2,7 @@ use clap::{Args, Subcommand};
 use comfy_table::Cell;
 
 use crate::client::types::{CreateWorkloadRequest, VmConfig, WorkloadType};
-use crate::commands::{self, workload, Context};
+use crate::commands::{self, inventory, workload, Context};
 use crate::error::{CliError, Result};
 use crate::output::{format, progress, prompt, style, table};
 
@@ -195,11 +195,13 @@ async fn build_request(
             select_image(ctx).await?
         }
     };
-    let resource_name = match spec.resource {
-        Some(resource) => resource,
+    let (resource_name, reservation) = match spec.resource {
+        Some(resource) => (resource, spec.reservation),
         None => {
             prompt::require_tty("--resource")?;
-            commands::select_resource(ctx, "vm").await?
+            let choice =
+                inventory::pick_resource(ctx, "vm", None, spec.reservation.as_deref()).await?;
+            (choice.name, choice.reservation)
         }
     };
     let ports = if spec.port.is_empty() && prompt::is_tty() {
@@ -222,7 +224,7 @@ async fn build_request(
     let mut req = CreateWorkloadRequest::new(WorkloadType::Vm, name, image, resource_name);
     req.project_id = ctx.project(spec.project);
     req.ssh_keys = ssh_keys;
-    req.reservation_uid = spec.reservation;
+    req.reservation_uid = reservation;
     for raw in &ports {
         req.ports.push(workload::parse_port(raw)?);
     }

@@ -7,7 +7,7 @@ use colored::{Color, Colorize};
 use crate::client::types::{Inventory, InventoryFilter, InventoryReservation, InventorySpec};
 use crate::commands::Context;
 use crate::error::{CliError, Result};
-use crate::output::{format, palettes, style};
+use crate::output::{format, palettes, prompt, style};
 
 /// Types fetched for the default mixed inventory view.
 const ALL_TYPES: &[&str] = &["vm", "bm"];
@@ -31,6 +31,9 @@ const LABEL_MARK: &str = "↳";
 const RESERVED_TITLE: &str = "RESERVED FOR YOU";
 /// Shown for a reservation no workload is placed on yet.
 const UNASSIGNED: &str = "unassigned";
+/// Width of the `❯ ` marker in front of every row of the deploy picker.
+const PICKER_INDENT: usize = 2;
+const ELLIPSIS: &str = "…";
 const RESERVATIONS_PLAIN_HEADER: &str = "RESERVATION\tSKU\tTYPE\tREGION\tSTATUS\tWORKLOAD\tENDS";
 
 /// Columns added after 4.3.0 trail FAMILY so the positions scripts already
@@ -171,7 +174,7 @@ async fn fetch_inventory(
 
 /// The org-scoped route carries the organization's reservations, so it is
 /// preferred whenever an org is selected; the public route is the fallback.
-async fn fetch_one(
+pub(crate) async fn fetch_one(
     ctx: &Context,
     resource_type: &str,
     gpu: Option<bool>,
@@ -864,6 +867,248 @@ fn deploy_hint(item: &Inventory, reservation_uid: &str) -> String {
     )
 }
 
+/// What the deploy picker resolved to.
+pub(crate) struct ResourceChoice {
+    pub name: String,
+    /// Set when the workload goes on one of the organization's reservations
+    /// instead of on-demand capacity.
+    pub reservation: Option<String>,
+}
+
+/// One selectable line of the deploy picker.
+struct PickerRow<'a> {
+    item: &'a Inventory,
+    /// The free reservation a reserved row deploys on; `None` is on-demand.
+    reservation: Option<&'a InventoryReservation>,
+}
+
+impl PickerRow<'_> {
+    fn stock(&self) -> String {
+        match self.reservation {
+            Some(_) => format!("reserved {} {} free", style::SEP, self.item.reserved_free()),
+            None => self.item.available.to_string(),
+        }
+    }
+
+    /// What replaces the table once a row is picked.
+    fn answer(&self) -> String {
+        match self.reservation {
+            Some(reservation) => format!(
+                "{} {} reservation {}",
+                self.item.name,
+                style::SEP,
+                reservation.uid
+            ),
+            None => self.item.name.clone(),
+        }
+    }
+}
+
+struct PickerTable {
+    header: String,
+    lines: Vec<String>,
+}
+
+/// Interactive resource choice for `vm deploy` / `bm deploy`. `reservation`
+/// is the `--reservation` flag: a reservation is held on one SKU, so naming
+/// it settles the resource without a prompt.
+pub(crate) async fn pick_resource(
+    ctx: &Context,
+    resource_type: &str,
+    region: Option<&str>,
+    reservation: Option<&str>,
+) -> Result<ResourceChoice> {
+    let items = fetch_one(ctx, resource_type, None, region).await?;
+    if let Some(uid) = reservation {
+        if let Some(item) = items.iter().find(|item| holds(item, uid)) {
+            return Ok(ResourceChoice {
+                name: item.name.clone(),
+                reservation: Some(uid.to_string()),
+            });
+        }
+    }
+
+    let rows = picker_rows(&items, reservation.is_none());
+    if rows.is_empty() {
+        return Err(CliError::Config(
+            "no inventory available to select".to_string(),
+        ));
+    }
+    let table = picker_table(&rows, prompt::width());
+    let answers: Vec<String> = rows.iter().map(PickerRow::answer).collect();
+    let picked = prompt::select_table("Select a resource", &table.header, &table.lines, &answers)?;
+    let row = &rows[picked];
+    Ok(ResourceChoice {
+        name: row.item.name.clone(),
+        reservation: row
+            .reservation
+            .map(|r| r.uid.clone())
+            .or_else(|| reservation.map(str::to_string)),
+    })
+}
+
+fn holds(item: &Inventory, reservation_uid: &str) -> bool {
+    item.reserved
+        .as_ref()
+        .is_some_and(|r| r.reservations.iter().any(|r| r.uid == reservation_uid))
+}
+
+/// Reserved rows first, one per SKU with a free reservation, then whatever
+/// has on-demand stock in the order `targon inventory` lists it. A SKU with
+/// both appears twice, so the row picked says which capacity is used.
+fn picker_rows(items: &[Inventory], offer_reservations: bool) -> Vec<PickerRow<'_>> {
+    let mut rows: Vec<PickerRow<'_>> = Vec::new();
+    if offer_reservations {
+        rows.extend(items.iter().filter_map(|item| {
+            let reserved = item.reserved.as_ref()?;
+            let free = reserved.reservations.iter().find(|r| r.is_free())?;
+            Some(PickerRow {
+                item,
+                reservation: Some(free),
+            })
+        }));
+        rows.sort_by(|a, b| {
+            a.item
+                .name
+                .cmp(&b.item.name)
+                .then_with(|| a.item.region_uid().cmp(&b.item.region_uid()))
+        });
+    }
+    let on_demand = items.iter().filter(|item| item.available > 0);
+    rows.extend(
+        group_by_family(on_demand)
+            .into_iter()
+            .flat_map(|(_, group)| group)
+            .map(|item| PickerRow {
+                item,
+                reservation: None,
+            }),
+    );
+    rows
+}
+
+/// `8× NVIDIA B300`. The picker has no group headers, so the model sits in
+/// the row.
+fn picker_gpu(spec: &InventorySpec) -> String {
+    match gpu_label(spec) {
+        Some(label) if spec.gpu_count > 0 => {
+            format!("{} {label}", format::gpu_count(spec.gpu_count))
+        }
+        Some(label) => label,
+        None => "–".to_string(),
+    }
+}
+
+/// The picker's rows as aligned table lines no wider than `max_width`.
+/// dialoguer redraws a wrapped row wrongly, so a terminal too narrow for
+/// the full table loses the labels, then the CPU vendor, and only then has
+/// its rows cut short.
+fn picker_table(rows: &[PickerRow<'_>], max_width: usize) -> PickerTable {
+    let specs: Vec<RowSpecs> = rows.iter().map(|row| RowSpecs::of(row.item)).collect();
+    let sku = (
+        "SKU",
+        rows.iter().map(|row| row.item.name.clone()).collect(),
+    );
+    let gpu = (
+        "GPU",
+        rows.iter().map(|row| picker_gpu(&row.item.spec)).collect(),
+    );
+    let cpu = ("CPU", specs.iter().map(|s| s.cpu.clone()).collect());
+    let cores = ("CORES", specs.iter().map(|s| s.cores.clone()).collect());
+    let memory = ("MEMORY", specs.iter().map(|s| s.memory.clone()).collect());
+    let price = (
+        "PRICE",
+        rows.iter()
+            .map(|row| format::cost_per_hour(row.item.cost_per_hour))
+            .collect(),
+    );
+    let avail = ("AVAIL", rows.iter().map(PickerRow::stock).collect());
+    let labels: PickerColumn = ("", rows.iter().map(|row| labels_cell(row.item)).collect());
+
+    let compact = [&sku, &gpu, &cores, &memory, &price, &avail];
+    let plain = [&sku, &gpu, &cpu, &cores, &memory, &price, &avail];
+    let mut full = plain.to_vec();
+    if labels.1.iter().any(|cell| !cell.is_empty()) {
+        full.push(&labels);
+    }
+
+    // Two columns are taken by the marker dialoguer puts in front of a row.
+    let room = max_width.saturating_sub(PICKER_INDENT);
+    for columns in [&full[..], &plain[..]] {
+        let table = align(columns);
+        if table.fits(room) {
+            return table;
+        }
+    }
+    let mut table = align(&compact);
+    table.header = clip(&table.header, room);
+    for line in &mut table.lines {
+        *line = clip(line, room);
+    }
+    table
+}
+
+type PickerColumn = (&'static str, Vec<String>);
+
+fn align(columns: &[&PickerColumn]) -> PickerTable {
+    let widths: Vec<usize> = columns
+        .iter()
+        .map(|(title, cells)| {
+            cells
+                .iter()
+                .map(|cell| cell.chars().count())
+                .max()
+                .unwrap_or(0)
+                .max(title.chars().count())
+        })
+        .collect();
+    let line = |cell: &dyn Fn(&PickerColumn) -> &str| {
+        columns
+            .iter()
+            .zip(&widths)
+            .map(|(column, width)| format!("{:<width$}", cell(column)))
+            .collect::<Vec<_>>()
+            .join("  ")
+            .trim_end()
+            .to_string()
+    };
+    let count = columns.first().map_or(0, |(_, cells)| cells.len());
+    PickerTable {
+        header: line(&|(title, _)| title),
+        lines: (0..count)
+            .map(|row| line(&|(_, cells)| &cells[row]))
+            .collect(),
+    }
+}
+
+impl PickerTable {
+    /// dialoguer measures a row in bytes, so the bytes have to fit, not just
+    /// the characters.
+    fn fits(&self, room: usize) -> bool {
+        std::iter::once(&self.header)
+            .chain(&self.lines)
+            .all(|line| line.len() <= room)
+    }
+}
+
+/// Cuts `line` to at most `room` bytes, ending it with `…` when shortened.
+fn clip(line: &str, room: usize) -> String {
+    if line.len() <= room {
+        return line.to_string();
+    }
+    let budget = room.saturating_sub(ELLIPSIS.len());
+    let mut clipped = String::new();
+    for c in line.chars() {
+        if clipped.len() + c.len_utf8() > budget {
+            break;
+        }
+        clipped.push(c);
+    }
+    clipped.truncate(clipped.trim_end().len());
+    clipped.push_str(ELLIPSIS);
+    clipped
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1035,6 +1280,94 @@ mod tests {
         );
         // `--available` keeps only what a workload can still be placed on.
         assert_eq!(uids(true), ["b300-xlarge:rsv-free"]);
+    }
+
+    /// The fixture with stock on the spot SKU and on the reserved one, so a
+    /// SKU that is both reserved and on sale is covered.
+    fn deployable() -> Vec<Inventory> {
+        let mut items = fixture();
+        items[1].available = 18;
+        items[2].available = 2;
+        items
+    }
+
+    fn picked(rows: &[PickerRow<'_>]) -> Vec<String> {
+        rows.iter().map(PickerRow::answer).collect()
+    }
+
+    #[test]
+    fn picker_pins_free_reservations_above_on_demand_stock() {
+        let items = deployable();
+        // bm-h100 is held but DEGRADED, and sold out: nothing to deploy on.
+        assert_eq!(
+            picked(&picker_rows(&items, true)),
+            [
+                "b300-xlarge · reservation rsv-free",
+                "cpu-small",
+                "h100-small",
+                "b300-xlarge"
+            ]
+        );
+        // An explicit `--reservation` leaves only the on-demand rows.
+        assert_eq!(
+            picked(&picker_rows(&items, false)),
+            ["cpu-small", "h100-small", "b300-xlarge"]
+        );
+    }
+
+    #[test]
+    fn picker_rows_read_like_the_inventory_table() {
+        let items = deployable();
+        let table = picker_table(&picker_rows(&items, true), 120);
+        assert_eq!(
+            table.header,
+            "SKU          GPU             CPU    CORES  MEMORY  PRICE      AVAIL"
+        );
+        assert_eq!(
+            table.lines,
+            [
+                "b300-xlarge  8× NVIDIA B300  Intel  160    –       $72.00/hr  reserved · 1 free",
+                "cpu-small    –               AMD    4      8 GiB   $0.20/hr   5",
+                "h100-small   1× NVIDIA H100  Intel  12     –       $3.50/hr   18                 Spot Instance",
+                "b300-xlarge  8× NVIDIA B300  Intel  160    –       $72.00/hr  2",
+            ]
+        );
+    }
+
+    #[test]
+    fn picker_sheds_columns_rather_than_wrap() {
+        let items = deployable();
+        let rows = picker_rows(&items, true);
+        let widest = |table: &PickerTable| {
+            std::iter::once(&table.header)
+                .chain(&table.lines)
+                .map(|line| line.len() + PICKER_INDENT)
+                .max()
+                .unwrap_or(0)
+        };
+
+        let full = picker_table(&rows, 120);
+        assert!(full.lines[2].ends_with("Spot Instance"));
+
+        // One column short of the full table: the labels go first.
+        let plain = picker_table(&rows, widest(&full) - 1);
+        assert!(plain.header.contains("CPU"));
+        assert!(!plain.lines[2].contains("Spot Instance"));
+
+        // Then the CPU vendor, and past that the rows are cut to fit.
+        let narrow = picker_table(&rows, 40);
+        assert!(!narrow.header.contains("CPU"));
+        assert!(narrow.lines[0].ends_with(ELLIPSIS));
+        assert!(widest(&narrow) <= 40);
+    }
+
+    #[test]
+    fn a_named_reservation_settles_the_sku() {
+        let items = fixture();
+        let holder = |uid| items.iter().find(|item| holds(item, uid)).map(|i| &i.name);
+        assert_eq!(holder("rsv-used").map(String::as_str), Some("b300-xlarge"));
+        assert_eq!(holder("rsv-down").map(String::as_str), Some("bm-h100"));
+        assert_eq!(holder("rsv-unknown"), None);
     }
 
     #[test]
