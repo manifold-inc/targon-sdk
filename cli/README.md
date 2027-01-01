@@ -134,6 +134,26 @@ Changing the OS image, SSH keys or hostname on a running server is a reinstall �
 Add `--reservation <UID>` to `bm deploy` to place the server on one of the
 organization's reservations instead of on-demand capacity.
 
+## Reservations
+
+With an organization selected, `targon inventory` opens with a
+`RESERVED FOR YOU` section for the SKUs it holds reservations on —
+`2 of 6 free · ends 2027-07-01` is six reservations, two of which can still
+take a workload. The same SKUs are listed again below with their on-demand
+stock. A free reservation counts as stock, so `--available` keeps a SKU whose
+on-demand capacity is sold out.
+
+```bash
+targon inventory --reserved              # one row per reservation
+targon inventory get b300-xlarge         # the reservations on one SKU
+targon vm deploy --name train-1 --image ubuntu-24.04-noble \
+  --resource b300-xlarge --reservation rsv-cknpvu49ww6p
+```
+
+`--reserved` shows each reservation's UID, status, workload and end date; add
+`--available` to list only the free ones. Piped, `targon inventory` carries the
+counts in the `RESERVED` and `RESERVED_FREE` columns.
+
 The organization is resolved in this order:
 
 1. `--org <slug>` for a one-off command

@@ -102,7 +102,7 @@ pub async fn select_resource_in_region(
                 "{:<24} {:>11}   {}",
                 i.display_name,
                 format::cost_per_hour(i.cost_per_hour),
-                format::gpu_spec(i.spec.gpu_type.as_deref(), i.spec.gpu_count),
+                format::gpu_spec(inventory::gpu_label(&i.spec).as_deref(), i.spec.gpu_count),
             )
         })
         .collect();

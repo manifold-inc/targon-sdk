@@ -30,10 +30,9 @@ pub fn classify(status: &str) -> StateKind {
     match status.to_ascii_lowercase().as_str() {
         "running" | "ready" | "active" | "verified" => StateKind::Ok,
         "provisioning" | "registered" | "pending" | "starting" | "creating" | "powering_on"
-        | "powering_off" | "rebooting" | "erasing" | "deploying" | "wipe_verified" => {
-            StateKind::Pending
-        }
-        "error" | "failed" => StateKind::Bad,
+        | "powering_off" | "rebooting" | "erasing" | "deploying" | "wipe_verified"
+        | "scheduled" => StateKind::Pending,
+        "error" | "failed" | "degraded" => StateKind::Bad,
         "suspended" | "deleted" | "stopped" => StateKind::Idle,
         _ => StateKind::Unknown,
     }
@@ -165,6 +164,30 @@ pub fn gpu_count(count: u32) -> String {
     } else {
         format!("{count}×")
     }
+}
+
+/// Vendor names in their usual spelling; the API sends them in capitals
+/// (`INTEL`). A vendor not listed here is shown as sent.
+pub fn vendor(raw: &str) -> String {
+    match raw.to_ascii_uppercase().as_str() {
+        "INTEL" => "Intel".to_string(),
+        "NVIDIA" => "NVIDIA".to_string(),
+        "AMD" => "AMD".to_string(),
+        _ => raw.to_string(),
+    }
+}
+
+/// Millicores as cores: `16000` is `16`, `500` is `0.5`.
+pub fn cores(millicores: u32) -> String {
+    if millicores == 0 {
+        return "–".to_string();
+    }
+    if millicores.is_multiple_of(1000) {
+        return (millicores / 1000).to_string();
+    }
+    format!("{:.3}", f64::from(millicores) / 1000.0)
+        .trim_end_matches('0')
+        .to_string()
 }
 
 /// Canonical inventory TYPE label for display.
