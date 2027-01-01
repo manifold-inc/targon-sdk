@@ -9,6 +9,18 @@ Component releases use prefixed tags (`cli/vX.Y.Z`, `python/vX.Y.Z`, …).
 
 ## [Unreleased]
 
+## [cli/4.3.1] - 2027-01-01
+### Added
+- Added a `RESERVED FOR YOU` section to `targon inventory` for the SKUs the organization holds reservations on (`RESERVED` and `RESERVED_FREE` columns when piped).
+- Added `targon inventory --reserved` to list the organization's reservations, one per row, with status, workload and end date.
+- Added each reservation's end date and the deploy command for a free one to `targon inventory get`.
+- Added SKU labels (for example `Spot Instance`) to `targon inventory`, `targon inventory get` and `--json`.
+
+### Changed
+- `targon inventory --available` keeps SKUs the organization has a free reservation on, even when on-demand capacity is sold out.
+- `targon inventory` replaces the `VCPU` column with `CPU` (vendor) and `CORES`, counted in cores instead of millicores. Piped output keeps `CORES` in the old `VCPU` position and appends `CPU` and `GPU_VENDOR`.
+- `targon inventory` groups SKUs by GPU vendor and model (`NVIDIA B300`) instead of the resource pool (`NVIDIA-B300-1536G`).
+
 ## [cli/4.3.0] - 2026-12-18
 ### Added
 - Added `btauth/1` authentication: `targon auth login` can sign requests with a Bittensor hotkey instead of an API token.
